@@ -15,7 +15,8 @@
     "core:update": "git submodule update --init --remote --merge --recursive vendor/xananode-core",
     "core:status": "git submodule status --recursive vendor/xananode-core",
     "test:projection": "node tools/tests/projection-regression.mjs",
-    "audit:public": "node tools/tests/verify-public-build.mjs exampleSite/public"
+    "audit:public": "node tools/tests/verify-public-build.mjs exampleSite/public",
+    "test:navigation": "node tools/tests/navigation-regression.mjs"
   },
   "dependencies": {
     "@xananode/core": "file:./vendor/xananode-core"

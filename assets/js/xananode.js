@@ -1,3 +1,4 @@
+import { projectionEdgePath, projectionEdgeArrowPoints } from "./projection.js";
 import {
     buildSharedViewerTreeMarkup,
     applyViewerPlaybackBranchChoice,
@@ -1869,7 +1870,8 @@ import {
         state.graph?.render?.(graphModel, {
             viewport: runtime.viewport,
             frame: runtime.frame,
-            preserveViewport: false,
+            preserveViewport: Boolean(options.preserveViewport),
+            animate: !treeMode && state.hasRenderedGraph,
             stagedReveal: Boolean(options.stagedReveal)
         });
 
@@ -1911,17 +1913,82 @@ import {
             isPanning: false,
             panStart: null,
             render(graphModel, options = {}) {
-                this.graphModel = graphModel || { nodes: [], edges: [], distances: {}, focusId: state.focusId };
+                this.finishTransition?.();
+                const previous = new Map(this.graphModel.nodes.map(node => [node.id, {x:node.x, y:node.y}]));
+                const oldEdges = new Set(this.graphModel.edges.map(edge => edge.key));
+                const oldViewport = {...this.viewport};
+                const oldLayer = stageEl.querySelector(".graph-layer");
+                const oldElements = oldLayer ? [...oldLayer.querySelectorAll(".graph-node, .graph-edge")].map(el => el.cloneNode(true)) : [];
+                this.graphModel = graphModel || {nodes:[], edges:[], distances:{}, focusId:state.focusId};
                 this.frame = options.frame || null;
-                if (options.viewport) {
-                    this.viewport = { ...options.viewport };
-                } else if (!options.preserveViewport || !this.viewport) {
-                    this.viewport = this.graphModel.fitViewport || fitSharedViewerGraphViewport(this.graphModel.nodes || [], state.graphCanvasSize);
-                }
-                saveGraphViewport(this.viewport);
+                const nextViewport = options.preserveViewport ? oldViewport : {...(options.viewport || this.graphModel.fitViewport || fitSharedViewerGraphViewport(this.graphModel.nodes, state.graphCanvasSize))};
+                this.viewport = nextViewport;
                 stageEl.innerHTML = this.frame?.markup || "";
                 bindGraphInteractions(stageEl, state, this);
                 this.applyViewport();
+                const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                if (!options.animate || !previous.size || reduced) {saveGraphViewport(this.viewport); return;}
+                const layer = stageEl.querySelector(".graph-layer");
+                if (!layer) return;
+                const ids = new Set(this.graphModel.nodes.map(n => n.id));
+                const anchor = previous.get(this.graphModel.focusId) || previous.values().next().value;
+                const departing = document.createElementNS("http://www.w3.org/2000/svg", "g");
+                departing.classList.add("graph-departing");
+                departing.style.pointerEvents = "none";
+                departing.setAttribute("aria-hidden", "true");
+                for (const el of oldElements) {
+                    const id = el.getAttribute("data-node-id");
+                    if (id ? !ids.has(id) : !ids.has(el.getAttribute("data-edge-source")) || !ids.has(el.getAttribute("data-edge-target"))) {
+                        el.removeAttribute("data-node-id");
+                        el.removeAttribute("data-edge-key");
+                        el.querySelectorAll("[id]").forEach(item => item.removeAttribute("id"));
+                        departing.appendChild(el);
+                    }
+                }
+                layer.prepend(departing);
+                const motions = this.graphModel.nodes.map(node => {
+                    const el = layer.querySelector(`[data-node-id="${cssEscape(node.id)}"]`);
+                    const start = previous.get(node.id) || anchor;
+                    return {node, el, start, end:{x:node.x,y:node.y}, entering:!previous.has(node.id)};
+                });
+                const newEdges = [...layer.querySelectorAll("[data-edge-key]")].filter(el => !oldEdges.has(el.getAttribute("data-edge-key")));
+                let raf = 0;
+                const finish = () => {
+                    cancelAnimationFrame(raf);
+                    for (const motion of motions) {
+                        Object.assign(motion.node, motion.end);
+                        motion.el?.setAttribute("transform", `translate(${motion.end.x} ${motion.end.y})`);
+                        if(motion.el) motion.el.style.opacity = "";
+                    }
+                    newEdges.forEach(el => el.style.opacity = "");
+                    departing.remove();
+                    this.viewport = nextViewport;
+                    this.updateConnectedEdges(null);
+                    this.applyViewport();
+                    saveGraphViewport(this.viewport);
+                    stageEl.removeAttribute("data-transitioning");
+                    this.finishTransition = null;
+                };
+                this.finishTransition = finish;
+                stageEl.setAttribute("data-transitioning", "true");
+                const started = performance.now();
+                const tick = now => {
+                    const raw = Math.min(1, (now - started) / 650);
+                    const t = raw * raw * (3 - 2 * raw);
+                    for (const motion of motions) {
+                        motion.node.x = motion.start.x + (motion.end.x - motion.start.x) * t;
+                        motion.node.y = motion.start.y + (motion.end.y - motion.start.y) * t;
+                        motion.el?.setAttribute("transform", `translate(${motion.node.x} ${motion.node.y})`);
+                        if(motion.entering && motion.el) motion.el.style.opacity = String(Math.max(0, (raw - .15) / .85));
+                    }
+                    departing.style.opacity = String(Math.max(0, 1 - raw * 2));
+                    newEdges.forEach(el => el.style.opacity = String(Math.max(0, (raw - .2) / .8)));
+                    this.viewport = {x:oldViewport.x+(nextViewport.x-oldViewport.x)*t, y:oldViewport.y+(nextViewport.y-oldViewport.y)*t, scale:oldViewport.scale+(nextViewport.scale-oldViewport.scale)*t};
+                    this.updateConnectedEdges(null);
+                    this.applyViewport();
+                    if(raw < 1) raf = requestAnimationFrame(tick); else finish();
+                };
+                tick(started);
             },
             animateTravel(fromNode, toNode, done, options = {}) {
                 if (!fromNode || !toNode) {
@@ -1990,6 +2057,7 @@ import {
                 this.applyViewport();
             },
             fit() {
+                this.finishTransition?.();
                 const svg = stageEl.querySelector(".xana-graph-svg");
                 const layer = svg?.querySelector(".graph-layer");
                 if (!svg || !layer || !layer.children.length) return;
@@ -2021,11 +2089,13 @@ import {
                 this.applyViewport();
             },
             zoomBy(factor) {
+                this.finishTransition?.();
                 this.viewport = scaleGraphViewport(this.viewport, factor);
                 saveGraphViewport(this.viewport);
                 this.applyViewport();
             },
             panBy(dx, dy) {
+                this.finishTransition?.();
                 this.viewport = {
                     ...this.viewport,
                     x: this.viewport.x + dx,
@@ -2040,6 +2110,7 @@ import {
                 return viewerGraphPointFromClient(clientX, clientY, rect, this.viewport, state.graphCanvasSize);
             },
             moveNode(nodeId, x, y) {
+                this.finishTransition?.();
                 const node = this.graphModel?.nodes?.find((candidate) => candidate.id === nodeId);
                 if (!node) return;
                 node.x = clampNumber(x, -400, 1300, node.x);
@@ -2052,7 +2123,7 @@ import {
             },
             updateConnectedEdges(nodeId) {
                 for (const edge of this.graphModel?.edges || []) {
-                    if (edge.source?.id !== nodeId && edge.target?.id !== nodeId) continue;
+                    if (nodeId != null && edge.source?.id !== nodeId && edge.target?.id !== nodeId) continue;
                     const edgeEl = stageEl.querySelector(`[data-edge-key="${cssEscape(edge.key)}"]`);
                     if (!edgeEl) continue;
                     const targetInset = Math.max(22, Number(edge.target?.r || 24) + 8);
@@ -2944,39 +3015,9 @@ import {
         closeTransientUi(state, { clearSearch: true });
 
         if (state.graph) {
-            const currentId = state.focusId;
-            const currentNode = state.graph.graphModel?.nodes?.find((node) => node.id === currentId);
-            const nextNode = state.graph.graphModel?.nodes?.find((node) => node.id === nextId);
-
-            if (!currentNode || !nextNode) {
-                state.previousFocusId = null;
-                state.focusId = nextId;
-                renderVisibleGraph(state, {
-                    updateUrl: pushUrl,
-                    stagedReveal: true,
-                    preserveViewport: false
-                });
-                panelEl.classList.remove("panel-transitioning");
-                return;
-            }
-
-            state.isTraveling = true;
-            panelEl.classList.add("panel-transitioning");
-            const travelPlan = buildViewerTravelPlan(state.graph.graphModel, currentId, nextId, {
-                maxDepth: state.maxDepth || 4
-            });
-            state.graph.animateTravel(currentNode, nextNode, () => {
-                state.previousFocusId = currentId;
-                state.focusId = nextId;
-                renderVisibleGraph(state, {
-                    updateUrl: pushUrl,
-                    stagedReveal: true,
-                    preserveViewport: false
-                });
-                panelEl.classList.remove("panel-transitioning");
-                state.isTraveling = false;
-            }, { routeNodes: travelPlan?.routeNodes || [] });
-            return;
+            state.previousFocusId = state.focusId;
+            state.focusId = nextId;
+            renderVisibleGraph(state, {updateUrl:pushUrl});
         }
     }
 
