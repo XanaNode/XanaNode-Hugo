@@ -3,8 +3,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const hugoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const coreRoot = path.resolve(hugoRoot, "vendor", "xananode-core");
+const coreRoot = process.env.XANANODE_SDK_ROOT || [path.resolve(hugoRoot, "vendor", "xananode-core"), path.resolve(hugoRoot, "..", "XanaNode-Core-SDK")].find(root => fs.existsSync(path.join(root, "src", "viewer-engine.js")));
+if (!coreRoot) throw new Error("Initialize vendor/xananode-core or set XANANODE_SDK_ROOT");
 const mappings = [
+  {
+    from: path.join(coreRoot, "src", "browser.js"),
+    to: path.join(hugoRoot, "static", "js", "browser.js")
+  },
   {
     from: path.join(coreRoot, "src", "projection.js"),
     to: path.join(hugoRoot, "static", "js", "projection.js")
@@ -12,8 +17,32 @@ const mappings = [
   {
     from: path.join(coreRoot, "src", "viewer-engine.js"),
     to: path.join(hugoRoot, "static", "js", "viewer-engine.js")
+  },
+  {
+    from: path.join(coreRoot, "src", "viewer-shell.js"),
+    to: path.join(hugoRoot, "static", "js", "viewer-shell.js")
+  },
+  {
+    from: path.join(coreRoot, "src", "viewer-graph.js"),
+    to: path.join(hugoRoot, "static", "js", "viewer-graph.js")
+  },
+  {
+    from: path.join(coreRoot, "src", "viewer-runtime.js"),
+    to: path.join(hugoRoot, "static", "js", "viewer-runtime.js")
+  },
+  {
+    from: path.join(coreRoot, "src", "viewer-app.js"),
+    to: path.join(hugoRoot, "static", "js", "viewer-app.js")
+  },
+  {
+    from: path.join(coreRoot, "src", "viewer.css"),
+    to: path.join(hugoRoot, "assets", "css", "viewer.css")
   }
 ];
+
+for (const mapping of [...mappings]) {
+  if (mapping.to.endsWith(".js")) mappings.push({ ...mapping, to: path.join(hugoRoot, "assets", "js", path.basename(mapping.to)) });
+}
 
 let changed = false;
 for (const mapping of mappings) {

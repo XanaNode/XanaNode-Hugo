@@ -46,9 +46,14 @@
 
       <article class="xana-list-card{{ if eq $nodeType "source" }} xana-list-card--source{{ end }}">
         <div class="xana-list-card-main">
-          {{ with .Params.image }}
+          {{ $image := .Params.image | default .Params.asset_path | default .Params.file }}
+          {{ with $image }}
+            {{ $imageSrc := . }}
+            {{ if not (or (hasPrefix . "http://") (hasPrefix . "https://") (hasPrefix . "data:") (hasPrefix . "file:")) }}
+              {{ $imageSrc = . | relURL }}
+            {{ end }}
             <a class="xana-list-card-media" href="{{ $.RelPermalink }}" aria-label="Open {{ $.Title }}">
-              <img src="{{ . | relURL }}" alt="{{ $.Params.image_alt | default $.Title }}">
+              <img src="{{ $imageSrc }}" alt="{{ $.Params.image_alt | default $.Title }}">
             </a>
           {{ end }}
 

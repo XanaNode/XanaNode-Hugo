@@ -15,7 +15,9 @@
             {{ end }}
           </div>
           <h1>{{ .Title }}</h1>
-          {{ with .Params.summary }}<p class="xana-summary">{{ . }}</p>{{ end }}
+          {{ $summaryText := replaceRE `\s+` " " (.Params.summary | default "" | plainify | htmlUnescape) }}
+          {{ $bodyText := replaceRE `\s+` " " (.Content | plainify | htmlUnescape) }}
+          {{ if ne (trim $summaryText " ") (trim $bodyText " ") }}{{ with .Params.summary }}<p class="xana-summary">{{ . }}</p>{{ end }}{{ end }}
         </div>
       </div>
 
@@ -35,5 +37,5 @@
   </aside>
 </section>
 
-<script type="module" src="{{ "js/xananode.js" | relURL }}?v={{ now.UnixNano }}"></script>
+{{ partial "viewer-script.html" . }}
 {{ end }}

@@ -14,7 +14,17 @@ The renderer uses [kingc95/XanaNode-Core-SDK](https://github.com/kingc95/XanaNod
 
 This theme turns a Hugo content tree into a readable website plus machine-readable XanaNode substrate artifacts.
 
-This project is an independent XanaNode-compatible renderer. Canonical specification: `https://github.com/kingc95/XanaNode`. Theme/reference implementation code is licensed under `Apache-2.0`; the XanaNode name and logo remain project trademarks.
+This project is an independent XanaNode-compatible renderer. Canonical specification: `https://github.com/XanaNode/XanaNode`. Theme/reference implementation code is licensed under `Apache-2.0`; the XanaNode name and logo remain project trademarks.
+
+## Source Of Truth
+
+Hugo now supports explicit authoring modes under `params.xananode.authoring_mode`:
+
+- `substrate-first`: substrate and imported JSON are authoritative. Markdown is optional. If a Markdown node shadows an imported substrate node and differs on key fields, the prepare step fails loudly and tells you to edit the substrate source instead.
+- `markdown-authoring`: Markdown/front matter is authoritative and Hugo derives substrate artifacts from it.
+- `projection-only`: Hugo ignores node-authoring Markdown and publishes only the mounted/imported substrate data.
+
+For the XanaNode stack, `substrate-first` is the normal mode. Markdown is there when you want authored renderer-side prose, not as a second competing source of truth.
 
 ## Repository substrate source
 
@@ -175,11 +185,13 @@ npm run validate
 npm run build
 ```
 
-The prepare step merges Markdown-authored nodes with imported protocol JSON, validates the combined substrate through Core, writes `/substrate.json`, `/nodes-index.json`, `/nodes/*.json`, `/relationships.json`, and updates `/xananode-viewer.json` for the browser.
+The prepare step validates the effective substrate through Core, writes `/substrate.json`, `/nodes-index.json`, `/nodes/*.json`, `/relationships.json`, and updates `/xananode-viewer.json` for the browser.
 
 It also writes discovery metadata so a site is both a human-facing viewer and a machine-facing protocol endpoint. Machines can start at `/.well-known/xananode` or the head links, then fetch `substrate.json`, `nodes-index.json`, and `relationships.json` without scraping the graph UI.
 
-Use Markdown for prose and authored pages. Use JSON imports for existing Core or Workspace records, generated relationship files, federation packs, schema packs, or any substrate data you do not want to hand-copy into front matter.
+Use JSON or mounted substrates as the main authoring source whenever the substrate already exists. Use Markdown when you are deliberately authoring in `markdown-authoring` mode or adding renderer-side prose that does not compete with an imported substrate node.
+
+If `authoring_mode` is `substrate-first` and a Markdown node tries to redefine an imported substrate node, the build fails on purpose. That is the guardrail that keeps “edit the substrate or edit the Markdown?” from becoming a permanent source of confusion.
 
 Core owns the review logic. The Hugo prepare step asks `@xananode/core` to analyze the current substrate plus incoming packs for possible same-entity merges, incoming relationships that touch existing nodes, possible Markdown links, and possible transclusions. Hugo only formats those Core suggestions for static review.
 
@@ -347,7 +359,7 @@ That writes `exampleSite/packs/xananode-canonical/`. It is present as an opt-in 
 hugo new site my-substrate
 cd my-substrate
 git init
-git submodule add https://github.com/kingc95/XanaNode-Hugo.git themes/xananode-hugo
+git submodule add https://github.com/XanaNode/XanaNode-Hugo.git themes/xananode-hugo
 git submodule update --init --recursive themes/xananode-hugo
 cp themes/xananode-hugo/exampleSite/hugo.yaml ./hugo.yaml
 npm init -y
@@ -367,7 +379,10 @@ Add scripts to your site's `package.json`:
 }
 ```
 
-Then create content nodes under `content/`.
+Then either:
+
+- mount/import an existing substrate and run in `substrate-first`, or
+- create content nodes under `content/` and run in `markdown-authoring`.
 
 ## White-Labeling The Example
 
@@ -388,6 +403,7 @@ params:
     plausibleDomain: "example.org"
   xananode:
     namespace: "example.org"
+    authoring_mode: "substrate-first"
     homeNode: "welcome"
     brand:
       name: "Your Project"
@@ -413,6 +429,12 @@ exist, the viewer falls back to `start-here`, then to the first available node.
 
 Keep `namespace` stable once published. It becomes part of protocol ids,
 fragment addresses, generated node records, and federation references.
+
+`authoring_mode` decides what Hugo treats as authoritative:
+
+- `substrate-first`: imported substrate data wins; Markdown duplicates are rejected.
+- `markdown-authoring`: Markdown/front matter wins and Hugo derives substrate artifacts from it.
+- `projection-only`: Hugo ignores node-authoring Markdown and only projects substrate data.
 
 Optional packs live under `params.xananode.packs`:
 
@@ -467,3 +489,11 @@ HTML made documents easy to publish.
 XanaNode tries to make relationships easy to publish.
 
 The goal is not to replace prose. The goal is to let prose, claims, sources, trails, media, schemas, reports, and revisions remain connected in a form humans can read and machines can follow.
+
+## Public projection checks
+
+Run `npm run test:projection` for search, trail, namespace and private-export regressions. `npm run example:build` also checks the finished site for missing/colliding node URLs, dangling index edges, sanitizer placeholder links and development-server metadata.
+
+Public `.substrate` downloads use the Core-native archive format and exclude raw import/report trees. Private records belong in substrate packs with `sharing.shareable: false` or `sharing.scope: private`; private authored Markdown stops the publication build.
+
+See [the projection fidelity audit](docs/projection-fidelity-audit-2026-12-10.md) for implementation details, browser checks and reproduction commands.

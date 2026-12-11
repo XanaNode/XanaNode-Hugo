@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import matter from "gray-matter";
 import { globSync } from "glob";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -10,7 +11,9 @@ import {
   analyzeSubstrateIntake,
   buildFragments as buildCoreFragments,
   findXanaReferences,
+  filterSubstrateForSharing,
   loadSubstratePack,
+  materializeViewerHelperRelationships,
   packReferenceForManifest,
   parseXanaRef as parseCoreXanaRef,
   rangeToText as coreRangeToText,
@@ -102,7 +105,8 @@ function resolveMostRecentJson(baseName) {
   candidates.sort((left, right) => {
     const versionDiff = compareSemver(left.version, right.version);
     if (versionDiff !== 0) return versionDiff;
-    return left.filePath.localeCompare(right.filePath);
+    // Equal versions prefer the first configured source (the Core SDK).
+    return schemaCandidates.indexOf(path.dirname(right.filePath)) - schemaCandidates.indexOf(path.dirname(left.filePath));
   });
 
   return candidates.at(-1)?.filePath || null;
@@ -152,6 +156,24 @@ function protocolTypePath(type) {
   if (normalizedType === "person") return "person";
   if (normalizedType === "media") return "media";
   return normalizedType;
+}
+
+function sectionPathForType(type) {
+  const base = protocolTypePath(type);
+  if (base === "person") return "people";
+  if (base === "technology") return "technologies";
+  if (base === "community") return "communities";
+  if (base === "media") return "media";
+  if (base.endsWith("y") && !/[aeiou]y$/i.test(base)) return `${base.slice(0, -1)}ies`;
+  return `${base}s`;
+}
+
+function humanizeSectionLabel(section) {
+  const normalized = String(section || "nodes").trim().toLowerCase();
+  const label = normalized === "media"
+    ? "media"
+    : normalized.replace(/-/g, " ").replace(/_/g, " ");
+  return label.replace(/\b\w/g, (match) => match.toUpperCase());
 }
 
 const PUBLIC_ROUTE_TYPES = new Set([
@@ -289,6 +311,8 @@ function renderProtocolFooterHtml(node) {
 }
 
 function renderProtocolPanelHtml(node) {
+  const comparableText = value => stripMarkdown(String(value || "")).replace(/\s+/g, " ").trim();
+  const repeatsSummary = comparableText(node.summary) && comparableText(node.summary) === comparableText(node.content);
   return `<article class="xana-node-shell">
       <div class="xana-node-header no-media">
         <div class="xana-node-heading-text">
@@ -297,10 +321,10 @@ function renderProtocolPanelHtml(node) {
             ${renderProtocolSubtypeBadgesHtml(node)}
           </div>
           <h1>${escapeHtml(node.title || node.id || "Untitled node")}</h1>
-          ${node.summary ? `<p class="xana-summary">${escapeHtml(node.summary)}</p>` : ""}
+          ${node.summary && !repeatsSummary ? `<p class="xana-summary">${escapeHtml(node.summary)}</p>` : ""}
         </div>
       </div>
-      ${node.content ? `<div class="xana-node-content">${renderProtocolContentHtml(node.content)}</div>` : `<p class="panel-placeholder">Select a node.</p>`}
+      ${node.content ? `<div class="xana-node-content">${renderProtocolContentHtml(node.content)}</div>` : ""}
       ${renderProtocolFooterHtml(node)}
     </article>`;
 }
@@ -434,13 +458,8 @@ function collectPortableSubstrateEntries({ siteRoot, staticDir, dataDir, include
   }
   addTree(path.join(staticDir, "nodes"), "nodes");
   addTree(path.join(staticDir, "schemas"), "schemas");
-  addTree(path.join(siteRoot, "assets"), "assets", (relativeFile) => !isProjectionAsset(relativeFile));
-  addTree(path.join(siteRoot, "attached_assets"), "attached_assets");
-  addTree(path.join(siteRoot, "reports"), "reports");
-  addTree(path.join(siteRoot, "packs"), "packs");
-  addTree(path.join(siteRoot, "imports"), "imports");
-  addFile(path.join(siteRoot, "author-profile.json"), "author-profile.json");
-  addFile(path.join(siteRoot, "ro-crate-metadata.json"), "ro-crate-metadata.json");
+  // Never publish raw packs, imports, reports or unrelated author files.
+  addTree(path.join(staticDir, "assets", "projection"), "assets/projection");
 
   return entries;
 }
@@ -531,7 +550,7 @@ function configuredNestedScalar(pathParts) {
         foundValue = match[1];
         break;
       }
-      if (index > startIndex && line.trim() && !line.startsWith(indent + " ")) break;
+      if (line.trim() && !line.trimStart().startsWith("#") && (line.match(/^\s*/)?.[0].length || 0) < baseIndent) break;
     }
     if (foundIndex < 0) return "";
     if (part === pathParts.at(-1)) return parseYamlScalar(foundValue);
@@ -540,6 +559,20 @@ function configuredNestedScalar(pathParts) {
   }
 
   return "";
+}
+
+function configuredAuthoringMode() {
+  const raw = String(
+    process.env.XANANODE_AUTHORING_MODE
+    || configuredNestedScalar(["params", "xananode", "authoring_mode"])
+    || "substrate-first"
+  ).trim();
+  const normalized = raw.toLowerCase();
+  if (["substrate-first", "markdown-authoring", "projection-only"].includes(normalized)) {
+    return normalized;
+  }
+  warnings.push(`Unknown authoring mode "${raw}". Falling back to substrate-first.`);
+  return "substrate-first";
 }
 
 function configuredPackReferences() {
@@ -720,9 +753,15 @@ function collectImportedProtocolArtifacts() {
   const allPacks = [...configured.packs, ...localPacks];
   const importedNodes = [];
   const importedRelationships = [];
+  const restrictedNodeIds = new Set();
 
   for (const pack of allPacks) {
-    importedNodes.push(...pack.nodes);
+    const published = filterSubstrateForSharing({ manifest: pack.manifest || {}, protocolNodes: pack.nodes, relationships: pack.relationships });
+    importedNodes.push(...published.protocolNodes);
+    const publicIds = new Set(published.protocolNodes.map(node => node.id));
+    for (const node of pack.nodes) if (!publicIds.has(node.id)) restrictedNodeIds.add(node.id);
+    // Cross-pack relationships remain meaningful: their public target may arrive
+    // in a different pack. Remove restricted endpoints after all packs are read.
     importedRelationships.push(...pack.relationships);
     for (const warning of pack.warnings || []) warnings.push(`Pack ${pack.pack?.id || pack.root}: ${JSON.stringify(warning)}`);
     for (const error of pack.errors || []) errors.push(`Pack ${pack.pack?.id || pack.root}: ${JSON.stringify(error)}`);
@@ -732,7 +771,9 @@ function collectImportedProtocolArtifacts() {
 
   return {
     importedNodes,
-    importedRelationships,
+    importedRelationships: importedRelationships.filter(edge =>
+      !restrictedNodeIds.has(edge.source) && !restrictedNodeIds.has(edge.target)
+      && edge.sharing?.shareable !== false && edge.sharing?.scope !== "private"),
     importedPacks: allPacks.map((pack) => packReferenceForManifest(pack.pack)).filter(Boolean)
   };
 }
@@ -1395,16 +1436,30 @@ function normalizeAuthoredEdge(edge) {
 }
 
 const contentDir = path.join(siteRoot, "content");
-if (!fs.existsSync(contentDir)) errors.push("Missing content directory.");
+const authoringMode = configuredAuthoringMode();
+if (!fs.existsSync(contentDir) && authoringMode !== "projection-only") errors.push("Missing content directory.");
 if (errors.length) finish();
 
-const contentFiles = globSync("content/**/*.md", {
-  cwd: siteRoot,
-  nodir: true,
-  ignore: ["content/**/_index.md"]
-});
-const substrateNamespace = slugify(process.env.XANANODE_NAMESPACE || "xananode.example", "xananode.example");
+const contentFiles = authoringMode === "projection-only"
+  ? []
+  : globSync("content/**/*.md", {
+      cwd: siteRoot,
+      nodir: true,
+      ignore: ["content/**/_index.md"]
+    });
+const substrateNamespace = slugify(
+  process.env.XANANODE_NAMESPACE
+  || configuredNestedScalar(["params", "xananode", "namespace"])
+  || "xananode.example",
+  "xananode.example"
+);
 const { importedNodes, importedRelationships, importedPacks } = collectImportedProtocolArtifacts();
+for (const importedNode of importedNodes) {
+  if (!importedNode || typeof importedNode !== "object") continue;
+  importedNode.relationships = materializeViewerHelperRelationships(importedNode, {
+    normalizeId: resolveNodeIdLike
+  });
+}
 const nodes = new Map();
 const authoredEdges = [];
 const authoredFragmentNodes = [];
@@ -1429,29 +1484,116 @@ const substrateManifest = {
   imports: ["xananode:core", ...importedPacks]
 };
 
+const importedNodeLookup = new Map();
+for (const node of importedNodes) {
+  importedNodeLookup.set(node.id, node);
+  if (node.protocolId) importedNodeLookup.set(node.protocolId, node);
+  if (node.protocol_id) importedNodeLookup.set(node.protocol_id, node);
+}
+
+function normalizeComparableValue(value) {
+  if (value === undefined || value === null) return null;
+  if (Array.isArray(value)) return value.map((item) => normalizeComparableValue(item));
+  if (isPlainObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, innerValue]) => [key, normalizeComparableValue(innerValue)])
+    );
+  }
+  return value;
+}
+
+function resolveNodeIdLike(value) {
+  return String(value || "")
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/^nodes?\//i, "")
+    .toLowerCase();
+}
+
+function diffNodeAuthorityFields(markdownNode, importedNode, markdownBody) {
+  const effectiveMarkdownRelationships = materializeViewerHelperRelationships(markdownNode, {
+    normalizeId: resolveNodeIdLike
+  });
+  const effectiveImportedRelationships = materializeViewerHelperRelationships(importedNode, {
+    normalizeId: resolveNodeIdLike
+  });
+  const importedRelationshipsValue = Array.isArray(importedNode.relationships)
+    ? importedNode.relationships
+    : Array.isArray(importedNode.outgoing_relationships)
+      ? importedNode.outgoing_relationships
+      : [];
+  const candidateFields = [
+    ["title", markdownNode.title, importedNode.title],
+    ["type", markdownNode.type, importedNode.type],
+    ["subtype", markdownNode.subtype, importedNode.subtype],
+    ["subtypes", markdownNode.subtypes, importedNode.subtypes],
+    ["summary", markdownNode.summary, importedNode.summary],
+    ["content", String(markdownBody || "").trim() || null, String(importedNode.content || importedNode.body || "").trim() || null],
+    ["primary_media", markdownNode.primary_media, importedNode.primary_media],
+    ["relationships", effectiveMarkdownRelationships, effectiveImportedRelationships.length ? effectiveImportedRelationships : importedRelationshipsValue]
+  ];
+  return candidateFields
+    .map(([field, markdownValue, importedValue]) => ({
+      field,
+      markdownValue: normalizeComparableValue(markdownValue),
+      importedValue: normalizeComparableValue(importedValue)
+    }))
+    .filter(({ markdownValue, importedValue }) => JSON.stringify(markdownValue) !== JSON.stringify(importedValue));
+}
+
 for (const relativeFile of contentFiles) {
   const absoluteFile = path.join(siteRoot, relativeFile);
   const raw = fs.readFileSync(absoluteFile, "utf8");
   const parsed = matter(raw);
   const data = parsed.data || {};
+  if (data.private === true || data.sharing?.shareable === false || data.sharing?.scope === "private") {
+    // Fail closed: Hugo would otherwise publish Markdown independently of this feed.
+    errors.push(`${relativeFile}: private authored Markdown cannot be published. Keep it in a private substrate pack, which is filtered on import.`);
+    continue;
+  }
+  if (data.draft === true) continue;
   if (!data.type) {
     errors.push(`${relativeFile}: missing required front matter field "type".`);
     continue;
   }
   const id = nodeIdFor(relativeFile, data);
   const protocolId = protocolIdFor(id, data, substrateNamespace);
+  if (authoringMode === "substrate-first") {
+    const importedNode = importedNodeLookup.get(protocolId) || importedNodeLookup.get(id);
+    if (importedNode) {
+      const differences = diffNodeAuthorityFields(data, importedNode, parsed.content);
+      if (differences.length) {
+        errors.push([
+          `${relativeFile}: Markdown node "${protocolId}" conflicts with an imported substrate node while authoring_mode is substrate-first.`,
+          "Edit the substrate source for this node instead, or remove the Markdown duplicate.",
+          ...differences.map(({ field, markdownValue, importedValue }) => `Field "${field}" differs. Markdown=${JSON.stringify(markdownValue)} Imported=${JSON.stringify(importedValue)}`)
+        ].join("\n"));
+        continue;
+      }
+      warnings.push(`${relativeFile}: Markdown node "${protocolId}" exactly matches an imported substrate node and is redundant in substrate-first mode.`);
+      continue;
+    }
+  }
   if (nodes.has(id)) {
     errors.push(`${relativeFile}: duplicate node id "${id}" also used by ${nodes.get(id).file}.`);
     continue;
   }
-  nodes.set(id, { id, protocolId, file: relativeFile, data, body: parsed.content, body_start_line: bodyStartLine(raw, parsed.content) });
-  const version = data.version || "v1";
-  const sourceContentId = data.content_id || contentIdFor(parsed.content);
+  const effectiveData = {
+    ...data,
+    relationships: materializeViewerHelperRelationships(data, {
+      normalizeId: resolveNodeIdLike
+    })
+  };
+  nodes.set(id, { id, protocolId, file: relativeFile, data: effectiveData, body: parsed.content, body_start_line: bodyStartLine(raw, parsed.content) });
+  const version = effectiveData.version || "v1";
+  const sourceContentId = effectiveData.content_id || contentIdFor(parsed.content);
   const sourceVersionId = data.version_id || sourceContentId;
   fragments.nodes[id] = fragments.nodes[id] || { versions: {} };
-  fragments.nodes[id].title = data.title || id;
-  fragments.nodes[id].type = data.type;
-  fragments.nodes[id].versions[version] = buildFragments(parsed.content, data, {
+  fragments.nodes[id].title = effectiveData.title || id;
+  fragments.nodes[id].type = effectiveData.type;
+  fragments.nodes[id].versions[version] = buildFragments(parsed.content, effectiveData, {
     namespace: substrateNamespace,
     localId: id,
     protocolId,
@@ -1526,12 +1668,6 @@ for (const node of nodes.values()) {
   nodeLookup.set(node.id, node);
   nodeLookup.set(node.protocolId, node);
   nodeLookup.set(node.data.protocol_id, node);
-}
-const importedNodeLookup = new Map();
-for (const node of importedNodes) {
-  importedNodeLookup.set(node.id, node);
-  if (node.protocolId) importedNodeLookup.set(node.protocolId, node);
-  if (node.protocol_id) importedNodeLookup.set(node.protocol_id, node);
 }
 
 function resolveNodeRef(ref) {
@@ -1915,14 +2051,16 @@ function viewerNodeFromProtocolNode(node) {
     title: localNode?.data?.title || node.title,
     type: localType,
     facets: asArray(localNode?.data?.facets || node.facets),
-    section: `${protocolTypePath(localType)}s`,
+    subtype: localNode?.data?.subtype || node.subtype || "",
+    subtypes: asArray(localNode?.data?.subtypes || node.subtypes),
+    section: sectionPathForType(localType),
     importance: localNode?.data?.importance || node.importance || 3,
     summary: localNode?.data?.summary || node.summary || "",
     content: localNode ? stripMarkdown(localNode.body).slice(0, 1200) : protocolContent,
     html: localNode ? "" : renderProtocolContentHtml(protocolContent),
-    url: localNode
-      ? `/${protocolTypePath(localType)}/${slugify(localNode.id, "node")}/`
-      : `/${protocolTypePath(localType)}/${slugify(String(localId).split("/").at(-1), "node")}/`,
+    url: localNode && !localNode.generated
+      ? (localNode.data.url || `/${protocolTypePath(localType)}/${slugify(localNode.data.slug || localNode.data.title || localNode.id, "node")}/`)
+      : publicNodeUrl(node.id),
     primary_media: localNode?.data?.primary_media
       ? viewerIdForProtocolId(nodes.get(localNode.data.primary_media)?.protocolId || localNode.data.primary_media)
       : (node.primary_media ? viewerIdForProtocolId(node.primary_media) : ""),
@@ -1930,48 +2068,54 @@ function viewerNodeFromProtocolNode(node) {
     file: localNode?.data?.file || localNode?.data?.asset_path || localNode?.data?.asset || node.file || node.asset_path || node.asset || "",
     asset: localNode?.data?.asset || localNode?.data?.asset_path || node.asset || "",
     asset_path: localNode?.data?.asset_path || node.asset_path || "",
-    alt: localNode?.data?.alt || node.alt || "",
+    alt: localNode?.data?.alt || node.alt || (node.subtype === "projection_icon" ? node.title : /xananode-icon\.svg$/i.test(node.asset_path || node.file || "") ? "XanaNode logo" : ""),
     caption: localNode?.data?.caption || node.caption || "",
     creator: localNode?.data?.creator || node.creator || "",
     created_date: localNode?.data?.created_date || node.created_date || "",
+    date: localNode?.data?.date || node.date || "",
+    start_date: localNode?.data?.start_date || node.start_date || "",
+    end_date: localNode?.data?.end_date || node.end_date || "",
+    place: localNode?.data?.place || node.place || "",
     source_name: localNode?.data?.source_name || node.source_name || "",
-    source_url: node.source_url || "",
+    source_url: localNode?.data?.source_url || node.source_url || "",
+    archive_url: localNode?.data?.archive_url || node.archive_url || "",
     license: localNode?.data?.license || node.license || "",
     license_url: localNode?.data?.license_url || node.license_url || "",
-    rights_status: node.rights_status || "",
+    rights_status: localNode?.data?.rights_status || node.rights_status || "",
+    author: localNode?.data?.author || node.author || "",
+    author_node: localNode?.data?.author_node || node.author_node || "",
+    publisher: localNode?.data?.publisher || node.publisher || "",
+    publisher_node: localNode?.data?.publisher_node || node.publisher_node || "",
+    year: localNode?.data?.year || node.year || "",
+    communication_model: localNode?.data?.communication_model || node.communication_model || "",
+    communication_pattern: localNode?.data?.communication_pattern || node.communication_pattern || "",
+    medium: localNode?.data?.medium || node.medium || "",
+    participants: asArray(localNode?.data?.participants || node.participants),
+    audience: asArray(localNode?.data?.audience || node.audience),
+    people: asArray(localNode?.data?.people || node.people),
+    organizations: asArray(localNode?.data?.organizations || node.organizations),
+    sources: asArray(localNode?.data?.sources || node.sources),
     tumbler: node.tumbler || "",
     trail_nodes: asArray(node.trail_nodes).map(viewerIdForProtocolId),
+    trail_branches: asArray(node.trail_branches),
     generated: Boolean(localNode?.generated),
     imported: Boolean(node.imported_from),
     imported_from: node.imported_from || ""
   };
 }
 
+// Hash the complete identity (including namespace); keep paths portable on Windows.
+function publicNodeKey(id) { return createHash("sha256").update(String(id), "utf8").digest("hex"); }
+function publicNodeUrl(id) { return `/record/${publicNodeKey(id)}/`; }
 function protocolOnlyNodeRoutes(node) {
-  const protocolId = String(node?.protocol_id || "");
   if (!node || (!String(node.id || "").includes(":") && !node.imported && !node.generated)) return [];
-  const typeSegment = protocolTypePath(node.type || "node");
-  const id = String(node.id || "");
-  const addressId = protocolId || id;
-  const tail = slugify(id.split("/").at(-1), "node");
-  const routes = [
-    `${typeSegment}/${encodeURIComponent(addressId)}/index.html`,
-    `${typeSegment}/${tail}/index.html`,
-    `page/${tail}/index.html`,
-    `page/${typeSegment}/${tail}/index.html`
-  ];
-  const parts = addressId.split("/");
-  if (parts.length >= 2) {
-    routes.push(`${typeSegment}/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts.slice(1).join("/"))}/index.html`);
-    routes.push(`page/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts.slice(1).join("/"))}/index.html`);
-  }
-  return [...new Set(routes)];
+  return [`${publicNodeUrl(node.protocol_id || node.id).slice(1)}index.html`];
 }
 
 function renderProtocolNodeResolverPage(node) {
   const title = `${node.title || node.id} | ${substrateManifest.name}`;
   const description = node.summary || substrateManifest.description || "";
-  const canonicalPath = `/${protocolTypePath(node.type || "node")}/${slugify(String(node.id || "").split("/").at(-1), "node")}/`;
+  const canonicalPath = node.url || publicNodeUrl(node.protocol_id || node.id);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1983,6 +2127,7 @@ function renderProtocolNodeResolverPage(node) {
   <meta name="robots" content="index, follow">
   <meta name="theme-color" content="#55d6be">
   <link rel="stylesheet" href="/css/style.min.css">
+  <link rel="stylesheet" href="/css/viewer.min.css">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/svg+xml" href="/xananode-icon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
@@ -1999,6 +2144,105 @@ function renderProtocolNodeResolverPage(node) {
       </aside>
     </section>
     <script type="module" src="/js/xananode.js"></script>
+  </main>
+</body>
+</html>
+`;
+}
+
+function listCardMediaMarkup(node, allNodes) {
+  const primaryMedia = allNodes.find((candidate) => candidate.id === node.primary_media);
+  const image = node.image || primaryMedia?.image || primaryMedia?.file || primaryMedia?.asset_path || primaryMedia?.asset || node.file || node.asset_path || node.asset || "";
+  if (!image) return "";
+  return `
+            <a class="xana-list-card-media" href="${escapeHtml(node.url || "/")}" aria-label="Open ${escapeHtml(node.title || node.id || "node")}">
+              <img src="${escapeHtml(image.startsWith("/") ? image : `/${String(image).replace(/^\/+/, "")}`)}" alt="${escapeHtml(node.alt || node.image_alt || node.title || node.id || "Node image")}">
+            </a>
+  `;
+}
+
+function renderProtocolSectionListPage(section, nodes) {
+  const title = `${humanizeSectionLabel(section)} | ${substrateManifest.name}`;
+  const description = `Browsable list of ${section} in ${substrateManifest.name}.`;
+  const cards = nodes
+    .slice()
+    .sort((left, right) => String(left.title || left.id || "").localeCompare(String(right.title || right.id || "")))
+    .map((node) => {
+      const sourceUrl = node.source_url || "";
+      const protocolId = node.protocol_id || node.protocolId || "";
+      return `
+      <article class="xana-list-card${node.type === "source" ? " xana-list-card--source" : ""}">
+        <div class="xana-list-card-main">
+          ${listCardMediaMarkup(node, nodes)}
+          <div class="xana-list-card-body">
+            <div class="xana-list-card-topline">
+              <div class="xana-list-badges">
+                <span class="xana-list-type">${escapeHtml(node.type || "node")}</span>
+              </div>
+              ${node.importance ? `<span class="xana-list-importance">importance ${escapeHtml(String(node.importance))}</span>` : ""}
+            </div>
+            <h2><a href="${escapeHtml(node.url || "/")}">${escapeHtml(node.title || node.id || "Untitled node")}</a></h2>
+            <p>${escapeHtml(node.summary || "No summary available.")}</p>
+            ${(sourceUrl || protocolId)
+              ? `<dl class="xana-list-mini-meta">
+                  ${sourceUrl ? `<div><dt>URL</dt><dd><a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(sourceUrl)}</a></dd></div>` : ""}
+                  ${protocolId ? `<div><dt>Protocol</dt><dd><code>${escapeHtml(protocolId)}</code></dd></div>` : ""}
+                </dl>`
+              : ""}
+            <div class="xana-list-card-footer">
+              <a href="${escapeHtml(node.url || "/")}">Open node</a>
+              ${sourceUrl ? `<a href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">Open source</a>` : ""}
+            </div>
+          </div>
+        </div>
+      </article>
+      `;
+    }).join("");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(title)}</title>
+  <meta name="description" content="${escapeHtml(description)}">
+  <meta name="robots" content="index, follow">
+  <meta name="theme-color" content="#55d6be">
+  <link rel="stylesheet" href="/css/style.min.css">
+  <link rel="stylesheet" href="/css/viewer.min.css">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/svg+xml" href="/xananode-icon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+</head>
+<body>
+  <main class="site-main">
+    <section class="xana-list-page" data-section="${escapeHtml(section)}">
+      <a class="xana-back-home" href="/">&lt;- Return to node explorer</a>
+      <header class="xana-list-hero">
+        <div class="xana-list-kicker">${escapeHtml(section)}</div>
+        <h1>${escapeHtml(humanizeSectionLabel(section))}</h1>
+        <div class="xana-list-metrics" aria-label="Section summary">
+          <div class="xana-list-metric">
+            <span class="xana-list-metric-value">${nodes.length}</span>
+            <span class="xana-list-metric-label">nodes</span>
+          </div>
+          <div class="xana-list-metric">
+            <span class="xana-list-metric-value">0</span>
+            <span class="xana-list-metric-label">subsections</span>
+          </div>
+          <div class="xana-list-metric">
+            <span class="xana-list-metric-value">${nodes.length}</span>
+            <span class="xana-list-metric-label">entries</span>
+          </div>
+        </div>
+      </header>
+      <div class="xana-list-grid">
+        ${cards}
+      </div>
+    </section>
   </main>
 </body>
 </html>
@@ -2077,6 +2321,7 @@ function renderSuggestionReviewPage(suggestions) {
   <title>XanaNode Review Suggestions | ${escapeHtml(substrateManifest.name)}</title>
   <meta name="robots" content="noindex, follow">
   <link rel="stylesheet" href="/css/style.min.css">
+  <link rel="stylesheet" href="/css/viewer.min.css">
   <script>
     (function () {
       try {
@@ -2218,7 +2463,7 @@ const nodesIndex = {
   namespace: substrateNamespace,
   nodes: protocolNodes.map((node) => ({
     id: node.id,
-    path: `nodes/${slugify(node.id.split("/").at(-1), "node")}.json`,
+    path: `nodes/${publicNodeKey(node.id)}.json`,
     title: node.title,
     type: node.type,
     imported: Boolean(node.imported_from)
@@ -2233,7 +2478,7 @@ fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(staticDir, { recursive: true });
 cleanGeneratedStaticDirs(staticDir);
 cleanDir(staticNodesDir);
-for (const generatedRouteDir of [...PUBLIC_ROUTE_TYPES, "review"]) {
+for (const generatedRouteDir of [...PUBLIC_ROUTE_TYPES, "review", "record"]) {
   cleanDir(path.join(staticDir, generatedRouteDir));
 }
 fs.mkdirSync(staticNodesDir, { recursive: true });
@@ -2247,6 +2492,7 @@ fs.writeFileSync(path.join(dataDir, "xananode_suggestions.json"), JSON.stringify
 fs.writeFileSync(path.join(staticDir, "xananode-fragments.json"), JSON.stringify(fragmentsOutput, null, 2) + "\n");
 fs.writeFileSync(path.join(staticDir, "xananode-suggestions.json"), JSON.stringify(reviewSuggestions, null, 2) + "\n");
 fs.writeFileSync(path.join(staticDir, "xananode-suggestions.md"), renderSuggestionReport(reviewSuggestions));
+fs.writeFileSync(path.join(dataDir, "xananode_viewer.json"), JSON.stringify(viewerFeed, null, 2) + "\n");
 fs.writeFileSync(path.join(staticDir, "xananode-viewer.json"), JSON.stringify(viewerFeed, null, 2) + "\n");
 fs.writeFileSync(path.join(staticDir, "nodes-index.json"), JSON.stringify(nodesIndex, null, 2) + "\n");
 fs.writeFileSync(path.join(staticDir, "substrate.json"), JSON.stringify(substrateManifest, null, 2) + "\n");
@@ -2285,6 +2531,11 @@ fs.writeFileSync(
     JSON.stringify({ record_type: "bundle_report", warnings })
   ].join("\n") + "\n"
 );
+writeDiscoveryArtifacts(staticDir, substrateManifest);
+for (const protocolNode of protocolNodes) {
+  const nodeFileName = `${publicNodeKey(protocolNode.id)}.json`;
+  fs.writeFileSync(path.join(staticNodesDir, nodeFileName), JSON.stringify(protocolNode, null, 2) + "\n");
+}
 const downloadSubstrateConfig = configuredDownloadSubstrate();
 if (downloadSubstrateConfig.enabled) {
   const archiveEntries = collectPortableSubstrateEntries({
@@ -2293,15 +2544,15 @@ if (downloadSubstrateConfig.enabled) {
     dataDir,
     includeViewerArtifacts: downloadSubstrateConfig.includeViewerArtifacts
   });
-  const archiveBuffer = createStoredZip(archiveEntries);
+  const archiveBuffer = gzipSync(JSON.stringify({
+    kind: "xananode.substrate", archive_version: "0.1.0",
+    media_type: "application/vnd.xananode.substrate+json+gzip",
+    manifest: substrateManifest, scope: "public-projection-v1",
+    files: archiveEntries.map(entry => ({ path: entry.name, encoding: "base64", content: entry.data.toString("base64") }))
+  }));
   const archivePath = path.join(staticDir, downloadSubstrateConfig.path);
   fs.mkdirSync(path.dirname(archivePath), { recursive: true });
   fs.writeFileSync(archivePath, archiveBuffer);
-}
-writeDiscoveryArtifacts(staticDir, substrateManifest);
-for (const protocolNode of protocolNodes) {
-  const nodeFileName = `${slugify(protocolNode.id.split("/").at(-1), "node")}.json`;
-  fs.writeFileSync(path.join(staticNodesDir, nodeFileName), JSON.stringify(protocolNode, null, 2) + "\n");
 }
 for (const viewerNode of viewerFeed.nodes) {
   for (const route of protocolOnlyNodeRoutes(viewerNode)) {
@@ -2309,6 +2560,18 @@ for (const viewerNode of viewerFeed.nodes) {
     fs.mkdirSync(path.dirname(routeFile), { recursive: true });
     fs.writeFileSync(routeFile, renderProtocolNodeResolverPage(viewerNode));
   }
+}
+const viewerNodesBySection = new Map();
+for (const viewerNode of viewerFeed.nodes) {
+  const section = String(viewerNode.section || "").trim();
+  if (!section) continue;
+  if (!viewerNodesBySection.has(section)) viewerNodesBySection.set(section, []);
+  viewerNodesBySection.get(section).push(viewerNode);
+}
+for (const [section, sectionNodes] of viewerNodesBySection) {
+  const sectionFile = path.join(staticDir, section, "index.html");
+  fs.mkdirSync(path.dirname(sectionFile), { recursive: true });
+  fs.writeFileSync(sectionFile, renderProtocolSectionListPage(section, sectionNodes));
 }
 const reviewFile = path.join(staticDir, "review", "index.html");
 fs.mkdirSync(path.dirname(reviewFile), { recursive: true });

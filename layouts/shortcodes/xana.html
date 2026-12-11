@@ -12,7 +12,7 @@
   <div class="transclusion-label" data-tts-skip="">{{ if $label }}{{ $label }}{{ else }}Xana transclusion{{ end }}</div>
   {{- if $nodeData -}}
     {{- $versionData := index $nodeData.versions $version -}}
-    {{- if not $versionData }}{{ $versionData = index $nodeData.versions "latest" }}{{ end -}}
+
     {{- $text := "" -}}
     {{- $meta := false -}}
     {{- if $versionData -}}
@@ -23,7 +23,7 @@
       <blockquote data-xana-transclusion-text="true">{{ $text | markdownify }}</blockquote>
       <p class="xana-transclusion-citation" data-tts-skip="">
         {{ if $page -}}
-          <a class="xana-transclusion-source" href="{{ $page.RelPermalink }}" data-node-jump="{{ $nodeID }}" title="Transcluded from {{ $page.Title }} fragment {{ if $meta }}{{ $meta.id }}{{ else }}{{ $range }}{{ end }}" aria-label="Transcluded from {{ $page.Title }} fragment {{ if $meta }}{{ $meta.id }}{{ else }}{{ $range }}{{ end }}">source</a>
+          <a class="xana-transclusion-source" href="{{ $page.RelPermalink }}#fragment/{{ if $meta }}{{ $meta.id }}{{ else }}{{ $range }}{{ end }}" data-node-jump="{{ $nodeID }}" title="Transcluded from {{ $page.Title }} fragment {{ if $meta }}{{ $meta.id }}{{ else }}{{ $range }}{{ end }}" aria-label="Transcluded from {{ $page.Title }} fragment {{ if $meta }}{{ $meta.id }}{{ else }}{{ $range }}{{ end }}">source</a>
         {{ else -}}
           <span class="xana-transclusion-source" title="Transcluded from {{ $nodeData.title }} fragment {{ if $meta }}{{ $meta.id }}{{ else }}{{ $range }}{{ end }}" aria-label="Transcluded from {{ $nodeData.title }} fragment {{ if $meta }}{{ $meta.id }}{{ else }}{{ $range }}{{ end }}">source</span>
         {{ end -}}
@@ -32,8 +32,9 @@
         <summary>Reference details</summary>
         <dl class="xana-transclusion-meta">
           <div>
+            <dt>Source</dt><dd><code>{{ if $meta }}{{ $meta.source_node }}{{ else }}{{ $nodeID }}{{ end }}</code></dd>
             <dt>Version</dt>
-            <dd><code>{{ $version }}</code></dd>
+            <dd><code>{{ if $meta }}{{ $meta.source_version_id }}{{ else }}{{ $version }}{{ end }}</code></dd>
           </div>
           <div>
             <dt>Address</dt>

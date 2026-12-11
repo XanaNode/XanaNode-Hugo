@@ -3,9 +3,11 @@
   <div id="xana-graph"></div>
 
   <aside id="xana-panel" class="xana-panel">
-    <p class="panel-placeholder">Select a node.</p>
+    <h1>{{ site.Title }}</h1>
+    <p>Explore the published knowledge collection.</p>
+    <ul>{{ range first 20 site.Data.xananode_viewer.nodes }}<li><a href="{{ .url }}">{{ .title }}</a></li>{{ end }}</ul>
   </aside>
 </section>
 
-<script type="module" src="{{ "js/xananode.js" | relURL }}?v={{ now.UnixNano }}"></script>
+{{ partial "viewer-script.html" . }}
 {{ end }}

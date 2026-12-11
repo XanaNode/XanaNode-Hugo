@@ -4,3 +4,13 @@ resources/_gen/
 .hugo_build.lock
 .DS_Store
 *.zip
+
+# Local projection verification artifacts
+tmp-audit-*/
+tmp-*-audit*.log
+tmp-prepare-*.log
+tmp-hugo-*.log
+tmp-core-*.log
+tmp-audit-*.png
+tmp-browser-failure.png
+tmp-schema-check.mjs

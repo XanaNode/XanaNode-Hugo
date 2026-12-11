@@ -2,7 +2,13 @@
 {{- $isYouTube := findRE `(?i)^(https?:)?//(www\.)?(youtube\.com/watch\?v=|youtube\.com/embed/|youtube\.com/shorts/|youtu\.be/)` $dest -}}
 {{- $isPdf := findRE `(?i)\.pdf(?:[?#].*)?$` $dest -}}
 {{- $nodeRouteMatch := findRE `^/?(node|claim|concept|essay|media|observation|person|project|schema|source|technology|trail)/[^/?#]+/?$` $dest -}}
-{{- if $isYouTube -}}
+{{- $protocolTarget := false -}}
+{{- range site.Data.xananode_viewer.nodes -}}
+  {{- if or (eq .protocol_id $dest) (eq (printf "xana://%s" .protocol_id) $dest) }}{{ $protocolTarget = . }}{{ end -}}
+{{- end -}}
+{{- if $protocolTarget -}}
+  <a href="{{ $protocolTarget.url }}" data-node-jump="{{ $protocolTarget.id }}">{{ .Text | safeHTML }}</a>
+{{- else if $isYouTube -}}
   {{ partial "youtube-embed.html" (dict "url" $dest "text" .Text) }}
 {{- else if $isPdf -}}
   <div class="xana-pdf-embed">

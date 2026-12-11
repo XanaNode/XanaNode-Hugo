@@ -68,6 +68,8 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&family=Fraunces:wght@700&display=swap">
 {{ $style := resources.Get "css/style.css" | minify }}
 <link rel="stylesheet" href="{{ $style.RelPermalink }}">
+{{ $viewerStyle := resources.Get "css/viewer.css" | minify }}
+<link rel="stylesheet" href="{{ $viewerStyle.RelPermalink }}">
 {{- with (index $xanaParams "downloadSubstrate") }}
   {{- if (index . "enabled" | default false) }}
     <link rel="xananode-substrate-archive" type="application/zip" href="{{ (index . "path" | default (printf "archives/%s.substrate" (index $xanaParams "namespace" | default "substrate"))) | relURL }}">

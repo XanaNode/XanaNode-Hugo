@@ -1,39 +1,60 @@
-﻿import {
-    createProjectionRegistry,
-    projectionEdgePath,
-    projectionEdgeArrowPoints,
-    projectionEdgeLabelPoint,
-    fitReadableProjectionViewport,
-    resolveProjectionNodeCollisions,
-    wrapProjectionText,
-    buildReadableTravelOverlayMarkup
-} from "/js/projection.js";
 import {
-    applyViewerTrailBranchChoice,
-    buildSearchPlan,
+    buildSharedViewerTreeMarkup,
+    applyViewerPlaybackBranchChoice,
+    applyViewerPlaybackSelection,
+    buildReadableTravelOverlayMarkup,
     buildViewerPathStory,
     buildViewerGraphModel,
-    buildViewerTrailPlaybackState,
     buildViewerTravelPlan,
-    getViewerTimedDwellMs,
+    closeViewerPathExplorer,
+    closeViewerTrailPlaybackSession,
+    createProjectionRegistry,
+    createViewerPathState,
+    createViewerPlaybackSessionForNode,
+    executeViewerPathQuery,
     findViewerTrailContext,
+    getViewerTimedDwellMs,
+    getViewerTrailBranches,
     findViewerConnectivePaths,
     getViewerTrailLeadId,
     getViewerTrailPlaylistNodeIds,
-    normalizeSearchText,
+    normalizeViewerCanvasSize,
+    jumpViewerPlaybackSession,
+    openViewerPathExplorer,
     pickNextViewerTourNode,
     pickNextViewerTrailNode,
+    projectionEdgeLabelPoint,
+    resolveProjectionNodeCollisions,
     resolveViewerNodeSelection,
     scoreViewerEdge,
+    setViewerPathAllowReverse,
+    setViewerPathEndpointFromFocus,
+    setViewerPathMaxDepth,
+    setViewerTrailPlayback,
+    startViewerPlaybackSessionForNode,
+    stopViewerPlaybackSession,
+    swapViewerPathEndpoints,
+    toggleViewerTrailPlaybackSession,
+    updateViewerPathField,
+    viewerGraphPointFromClient,
+    buildSharedViewerProjectionState,
+    DEFAULT_VIEWER_GRAPH_VIEWPORT,
+    fitSharedViewerGraphViewport,
+    measureViewerCanvasSize,
+    buildSharedViewerControlsMarkup,
+    buildSharedViewerDepthControlsMarkup,
+    buildSharedViewerSearchState,
+    materializeSharedViewerRelationships,
+    prepareSharedViewerNodes,
     viewerRelationshipPhrase
-} from "/js/viewer-engine.js";
+} from "./viewer-app.js";
 (function () {
     const graphEl = document.getElementById("xana-graph");
     const panelEl = document.getElementById("xana-panel");
 
     if (!graphEl || !panelEl) return;
 
-    // Pending stagedReveal timer IDs â€” cleared on every new reveal so
+    // Pending stagedReveal timer IDs — cleared on every new reveal so
     // in-flight timers from a previous navigation never fire against the new graph.
     let _revealTimers = [];
 
@@ -42,16 +63,21 @@ import {
     // preventing stale zoom-complete callbacks from firing against a new graph.
     let _navGen = 0;
 
-    // Tour timers â€” managed outside state so they survive renderVisibleGraph rebuilds.
+    // Tour timers — managed outside state so they survive renderVisibleGraph rebuilds.
     let _tourTimer = null;
     let _tourScrollInterval = null;
     let _aliveTimer = null;
-    let TOUR_DWELL_MS = 9000;     // ms between node hops â€” updated by speed input
+    let _narrationAdvanceTimer = null;
+    let _playbackCycle = 0;
+    let TOUR_DWELL_MS = 9000;     // ms between node hops — updated by speed input
     const NARRATION_AFTER_END_PAUSE_MS = 1200;
 
     const STORAGE_KEYS = {
         panelWidth: "xananode.panelWidth",
         graphZoom: "xananode.graphZoom",
+        viewerMode: "xananode.viewerMode",
+        edgeScope: "xananode.edgeScope",
+        edgeLabels: "xananode.edgeLabels",
         graphPan: "xananode.graphPan",
         searchQuery: "xananode.searchQuery",
         enabledTypes: "xananode.enabledTypes",
@@ -79,6 +105,9 @@ import {
     };
 
     const DISPLAY_DEFAULTS = Object.freeze({
+        viewerMode: "map",
+        edgeScope: "paths",
+        edgeLabels: "nearby",
         colorTheme: "dark",
         uiDensity: "comfortable",
         readerFontScale: 100,
@@ -105,27 +134,7 @@ import {
         ? THEME_CONFIG.searchPrompts
         : DEFAULT_SEARCH_PROMPTS;
 
-    const DEFAULT_TYPES = [
-        "essay",
-        "concept",
-        "claim",
-        "source",
-        "person",
-        "observation",
-        "trail",
-        "media",
-        "project",
-        "artifact",
-        "organization",
-        "event",
-        "place",
-        "technology",
-        "publication",
-        "community",
-        "relationship",
-        "revision",
-        "schema"
-    ];
+    const FILTER_SCHEMA_VERSION = 3;
 
     function normalizeThemeConfig(config) {
         const raw = config && typeof config === "object" ? config : {};
@@ -204,15 +213,15 @@ import {
         return allNodes[0]?.id || "";
     }
 
-    // Fallback valid types â€” overridden at runtime by /schemas/xananode-node-types.json
-    // Note: "artifact" is intentionally absent â€” existing artifact nodes will be flagged.
+    // Fallback valid types — overridden at runtime by /schemas/xananode-node-types.json
+    // Note: "artifact" is intentionally absent — existing artifact nodes will be flagged.
     let VALID_NODE_TYPES = new Set([
         "person", "concept", "claim", "source", "essay", "observation",
         "media", "event", "place", "organization", "project", "technology",
         "publication", "community", "relationship", "revision", "trail", "schema"
     ]);
 
-    // Fallback valid relationship types â€” overridden at runtime by /schemas/xananode-relationship-types.json
+    // Fallback valid relationship types — overridden at runtime by /schemas/xananode-relationship-types.json
     let VALID_RELATIONSHIP_TYPES = new Set([
         "defines", "defined_by", "has_claim", "claim_of",
         "supports", "supported_by", "contradicts", "contradicted_by",
@@ -380,7 +389,7 @@ import {
             if (host.includes("patreon")) return { key: "support", label: "Support", glyph: "$", color: "#ff424d", text: "#ffffff" };
             if (host.includes("opencollective")) return { key: "support", label: "Support", glyph: "$", color: "#7fadf2", text: "#071827" };
 
-            return { key: "web", label: "Website", glyph: "â†—", color: "#55d6be", text: "#04201a" };
+            return { key: "web", label: "Website", glyph: "↗", color: "#55d6be", text: "#04201a" };
         } catch (_) {
             return null;
         }
@@ -388,7 +397,7 @@ import {
 
     function sourcePlatformBadgeSvg(platform) {
         if (!platform) return "";
-        const glyph = escapeHtml(platform.glyph || "â†—");
+        const glyph = escapeHtml(platform.glyph || "↗");
         const color = platform.color || "#55d6be";
         const text = platform.text || "#04201a";
         const fontSize = glyph.length > 1 ? 13 : 17;
@@ -399,16 +408,25 @@ import {
     Promise.all([
         loadViewerData(),
         fetch("/schemas/xananode-node-types.json").then((r) => r.json()).catch(() => null),
-        fetch("/schemas/xananode-relationship-types.json").then((r) => r.json()).catch(() => null)
+        fetch("/schemas/xananode-relationship-types.json").then((r) => r.json()).catch(() => null),
+        fetch("/xananode-fragments.json").then(r => r.json()).catch(() => ({}))
     ])
-        .then(([data, nodeSchema, relSchema]) => {
+        .then(([data, nodeSchema, relSchema, fragments]) => {
             if (nodeSchema?.node_types) {
                 VALID_NODE_TYPES = new Set(nodeSchema.node_types.map((t) => t.type));
             }
             if (relSchema?.relationship_types) {
-                VALID_RELATIONSHIP_TYPES = new Set(relSchema.relationship_types.map((t) => t.type));
+                VALID_RELATIONSHIP_TYPES = new Set();
+                relSchema.relationship_types.forEach((entry) => {
+                    if (entry?.type) {
+                        VALID_RELATIONSHIP_TYPES.add(entry.type);
+                    }
+                    if (entry?.inverse) {
+                        VALID_RELATIONSHIP_TYPES.add(entry.inverse);
+                    }
+                });
             }
-            init(data, nodeSchema, relSchema);
+            init({ ...data, fragments }, nodeSchema, relSchema);
         })
         .catch((err) => {
             graphEl.innerHTML = `<p class="xana-error">${escapeHtml(err.message)}</p>`;
@@ -435,13 +453,23 @@ import {
     }
 
     function mergeRenderedHugoData(viewerData, renderedIndex) {
-        if (!viewerData || !renderedIndex?.nodes?.length) return viewerData;
+        if (!viewerData || (!renderedIndex?.nodes?.length && !renderedIndex?.edges?.length)) return viewerData;
 
         const renderedById = new Map();
         for (const node of renderedIndex.nodes || []) {
             if (!node) continue;
             if (node.id) renderedById.set(String(node.id), node);
             if (node.protocol_id) renderedById.set(String(node.protocol_id), node);
+        }
+
+        const mergedEdges = [];
+        const seenEdgeKeys = new Set();
+        for (const edge of [...(viewerData.edges || []), ...(renderedIndex.edges || [])]) {
+            if (!edge) continue;
+            const key = `${String(edge.source || "")}::${String(edge.type || "related_to")}::${String(edge.target || "")}`;
+            if (seenEdgeKeys.has(key)) continue;
+            seenEdgeKeys.add(key);
+            mergedEdges.push(edge);
         }
 
         return {
@@ -456,7 +484,8 @@ import {
                     url: rendered.url || node.url,
                     section: rendered.section || node.section
                 };
-            })
+            }),
+            edges: mergedEdges
         };
     }
 
@@ -561,7 +590,7 @@ import {
     }
 
     function init(data, nodeTypesData, relationshipTypesData) {
-        const allNodes = Array.isArray(data.nodes) ? data.nodes : [];
+        const allNodes = prepareSharedViewerNodes(Array.isArray(data.nodes) ? data.nodes : []);
         const nodeTypeColors = buildTypeColorMap(nodeTypesData);
         const relationshipTypeStyles = buildRelationshipStyleMap(relationshipTypesData);
         const projectionRegistry = createProjectionRegistry({
@@ -570,10 +599,15 @@ import {
         });
         const nodeIds = new Set(allNodes.map((node) => node.id));
 
-        // allEdgesRaw: every edge as declared in frontmatter â€” used by audit to detect
-        // dangling references. allEdges: only edges where both endpoints exist â€” used
+        // allEdgesRaw: every edge as declared in frontmatter — used by audit to detect
+        // dangling references. allEdges: only edges where both endpoints exist — used
         // for graph rendering and layout.
-        const allEdgesRaw = Array.isArray(data.edges) ? data.edges : [];
+        const allEdgesRaw = materializeSharedViewerRelationships(
+            allNodes,
+            Array.isArray(data.edges) ? data.edges : []
+        , {
+            normalizeId: (value) => String(value || "").trim().toLowerCase()
+        });
         const allEdges = allEdgesRaw.map(normalizeRelationshipEdge).filter((edge) => {
             return nodeIds.has(edge.source) && nodeIds.has(edge.target);
         });
@@ -610,11 +644,11 @@ import {
             focusId = allNodes[0]?.id || "";
         }
 
-        const savedTypes = loadSetting(STORAGE_KEYS.enabledTypes, null);
+        const savedTypes = loadSavedTypeFilters(allNodes);
         const savedMediaTypes = loadSetting(STORAGE_KEYS.enabledMediaTypes, null);
         const savedRelationshipTypes = loadSetting(STORAGE_KEYS.enabledRelationshipTypes, null);
         const savedSubtypes = loadSetting(STORAGE_KEYS.enabledSubtypes, null);
-        const savedDepth = clampNumber(loadSetting(STORAGE_KEYS.depth, 2), 1, 4, 2);
+        const savedDepth = clampNumber(loadSetting(STORAGE_KEYS.depth, 1), 1, 8, 1);
         const displaySettings = loadDisplaySettings();
         applyDisplaySettings(displaySettings);
 
@@ -622,7 +656,7 @@ import {
             focusId,
             previousFocusId: null,
             depth: savedDepth,
-            enabledTypes: savedTypes ? new Set(savedTypes) : new Set(DEFAULT_TYPES),
+            enabledTypes: new Set(savedTypes),
             enabledMediaTypes: savedMediaTypes ? new Set(savedMediaTypes) : new Set(DEFAULT_MEDIA_TYPES),
             enabledRelationshipTypes: savedRelationshipTypes ? new Set(savedRelationshipTypes) : new Set(relationshipTypesFromEdges(allEdges)),
             enabledSubtypes: savedSubtypes ? new Set(savedSubtypes) : new Set(subtypesFromNodes(allNodes)),
@@ -632,19 +666,13 @@ import {
             auditMode: false,
             isTraveling: false,
             hasRenderedGraph: false,
-            pathExplorer: {
+            pathExplorer: createViewerPathState({
                 active: false,
-                sourceQuery: focusId || "",
-                targetQuery: "",
-                allowReverse: true,
-                maxDepth: 6,
-                maxPaths: 6,
-                results: [],
-                summary: ""
-            },
+                sourceQuery: focusId || ""
+            }),
             tourActive: false,
             tourIndex: 0,
-            tourVisited: new Set(),
+            tourVisited: [],
             tourRecent: [],
             activeTrail: null,
             trailChoicePending: false,
@@ -653,7 +681,7 @@ import {
             nodeIds,
             allEdges,
             allEdgesRaw,
-            fragmentsData: {},
+            fragmentsData: data.fragments || {},
             pendingFragmentHighlight: null,
             displaySettings,
             nodeTypeColors,
@@ -661,11 +689,12 @@ import {
             projectionRegistry,
             graph: null,
             graphModel: { nodes: [], edges: [], distances: {} },
-            graphViewport: null
+            graphViewport: null,
+            graphCanvasSize: normalizeViewerCanvasSize()
         };
 
         if (requestedNode && window.location.hash) {
-            state.pendingFragmentHighlight = fragmentHighlightFromHash(requestedNode.id, state);
+            state.pendingFragmentHighlight = fragmentHighlightFromHash(requestedNode, state);
         }
 
         if (rawRequested && !requestedNode) {
@@ -684,13 +713,15 @@ import {
         }
 
         if (state.focusId) {
-            updateUrl(state.focusId, true);
+            restoreTrailFromUrl(state);
+            updateUrl(state.focusId, true, state);
         }
 
         renderChrome(state);
 
         const stageEl = document.getElementById("xana-stage");
         state.graph = createGraphView(stageEl, state);
+        bindGraphCanvasSizing(stageEl, state);
 
         bindControls(state);
         startSearchVerbRotation();
@@ -718,6 +749,7 @@ import {
                         fragment: protocolTarget.fragment
                     }
                     : fragmentHighlightFromHash(nextId, state);
+                restoreTrailFromUrl(state);
                 renderVisibleGraph(state, {
                     updateUrl: false,
                     stagedReveal: true,
@@ -811,27 +843,16 @@ import {
                     <div class="xana-search-meta" aria-live="polite"></div>
                     <div class="xana-search-results" hidden></div>
                 </div>
-                <div class="xana-depth-row" role="group" aria-label="Graph range">
-                    <button data-depth="1" ${dact(1)} title="Show direct neighbors">1 hop</button>
-                    <button data-depth="2" ${dact(2)} title="Show two relationship hops">2 hops</button>
-                    <button data-depth="3" ${dact(3)} title="Show three relationship hops">3 hops</button>
-                    <button data-depth="4" ${dact(4)} title="Show four relationship hops">4 hops</button>
-                </div>
+
             </div>
 
-            <!-- Compact controls: zoom, exploration, reading, and secondary tools -->
-            <div class="xana-controls-strip">
-                <button class="xana-ctrl-btn" data-zoom="out" aria-label="Zoom out" title="Zoom out">&#x2212;</button>
-                <button class="xana-ctrl-btn" data-zoom="fit" aria-label="Fit graph" title="Fit to screen">&#x25A1;</button>
-                <button class="xana-ctrl-btn" data-zoom="in" aria-label="Zoom in" title="Zoom in">+</button>
-                <span class="xana-ctrl-sep"></span>
-                <button class="xana-ctrl-btn" data-filter-toggle aria-label="Filter graph" title="Filter graph">&#x2261;</button>
-                <button class="xana-ctrl-btn" data-path-open aria-label="Path explorer" title="Compare connective path">&#x2934;</button>
-                <span class="xana-ctrl-sep"></span>
-                <button class="xana-ctrl-btn" data-tour-toggle aria-label="Guided tour" title="Guided tour">&#x25B6;</button>
-                <button class="xana-ctrl-btn" data-settings-toggle aria-label="Display and narration settings" title="Settings">&#9881;</button>
-                <button class="xana-ctrl-btn" data-tools-toggle aria-label="Substrate tools" title="Substrate tools">&#x22EF;</button>
-            </div>
+            ${buildSharedViewerControlsMarkup({
+                depth: state.depth,
+                tourActive: state.tourActive,
+                settingsOpen: false,
+                toolsOpen: false,
+                filtersOpen: false
+            })}
 
             <div class="xana-trail-player" hidden aria-live="polite"></div>
 
@@ -842,7 +863,7 @@ import {
                 </div>
                 <div class="xana-tools-list">
                     <a class="xana-tools-link" href="/review/">Review suggestions</a>
-                    <button type="button" class="xana-tools-button" data-audit-run>Run schema audit</button>
+                    <button type="button" class="xana-tools-button" data-audit-run>Check published data</button>
                     <button type="button" class="xana-tools-button" data-audit-clear hidden>Clear schema audit</button>
                     <button type="button" class="xana-tools-button" data-interface-tour>Interface tour</button>
                     ${substrateDownload}
@@ -856,6 +877,10 @@ import {
                         <span>Display</span>
                         <button type="button" data-settings-close aria-label="Close display settings">&#x2715;</button>
                     </div>
+                                    <div class="xana-view-options" aria-label="Viewer options">
+                  <label>Lines <select data-view-option="edgeScope"><option value="paths">Paths through all depths</option><option value="all">All links, including cross-links</option><option value="focus">Selected node only</option></select></label>
+                  <label>Link labels <select data-view-option="edgeLabels"><option value="nearby">Nearby connections</option><option value="all">All connections</option><option value="none">Hidden</option></select></label>
+                </div>
                     <div class="xana-settings-group" role="group" aria-label="Color theme">
                         <span class="xana-settings-label">Theme</span>
                         <button type="button" data-display-setting="colorTheme" data-value="dark">Dark</button>
@@ -913,32 +938,16 @@ import {
             <!-- Filter popover: types + media, opens above controls strip -->
             <div class="xana-filter-popover" hidden aria-label="Filter controls">
                 <div class="xana-filter-popover-header">
-                    <span class="xana-filter-popover-title">Filter</span>
+                    <span class="xana-filter-popover-title">Filters</span>
+                    <button type="button" data-filter-preset="essentials">Essentials (default)</button>
+                    <button type="button" data-filter-preset="all">Show all</button>
+                    <button type="button" data-filter-preset="reset">Reset filters</button>
                     <button class="xana-filter-popover-close" data-filter-close aria-label="Close filters">&#x2715;</button>
                 </div>
                 <div class="xana-filter-popover-body">
                     <h4 class="xana-filter-section-title">Node Types</h4>
-                    <div class="xana-filter-grid">
-                        <label><input type="checkbox" data-type="essay" ${chk("essay")}> Essays</label>
-                        <label><input type="checkbox" data-type="concept" ${chk("concept")}> Concepts</label>
-                        <label><input type="checkbox" data-type="claim" ${chk("claim")}> Claims</label>
-                        <label><input type="checkbox" data-type="source" ${chk("source")}> Sources</label>
-                        <label><input type="checkbox" data-type="person" ${chk("person")}> People</label>
-                        <label><input type="checkbox" data-type="observation" ${chk("observation")}> Evidence</label>
-                        <label><input type="checkbox" data-type="trail" ${chk("trail")}> Trails</label>
-                        <label><input type="checkbox" data-type="project" ${chk("project")}> Projects</label>
-                        <label><input type="checkbox" data-type="organization" ${chk("organization")}> Orgs</label>
-                        <label><input type="checkbox" data-type="media" ${chk("media")}> Media</label>
-                        <label><input type="checkbox" data-type="event" ${chk("event")}> Events</label>
-                        <label><input type="checkbox" data-type="place" ${chk("place")}> Places</label>
-                        <label><input type="checkbox" data-type="technology" ${chk("technology")}> Tech</label>
-                        <label><input type="checkbox" data-type="publication" ${chk("publication")}> Pubs</label>
-                        <label><input type="checkbox" data-type="community" ${chk("community")}> Communities</label>
-                        <label><input type="checkbox" data-type="relationship" ${chk("relationship")}> Relations</label>
-                        <label><input type="checkbox" data-type="revision" ${chk("revision")}> Revisions</label>
-                        <label><input type="checkbox" data-type="schema" ${chk("schema")}> Schema</label>
-                        <label class="xana-filter-legacy"><input type="checkbox" data-type="artifact" ${chk("artifact")}> Artifacts &#x26A0;</label>
-                    </div>
+                    <p>Essentials hides schema, media records, revisions, and relationship records. Images on other nodes remain visible.</p>
+                    <div class="xana-filter-grid">${nodeTypesFromNodes(state.allNodes).map(type=>`<label><input type="checkbox" data-type="${escapeHtml(type)}" ${chk(type)}> ${escapeHtml(humanLabel(type))}</label>`).join("")}</div>
                     <h4 class="xana-filter-section-title second">Media Types</h4>
                     <div class="xana-filter-grid">
                         <label><input type="checkbox" data-media-type="image" ${mchk("image")}> Images</label>
@@ -968,6 +977,8 @@ import {
 
             <div class="xana-graph-atmosphere" aria-hidden="true"></div>
             <div id="xana-stage"></div>
+            <div id="xana-tree-stage" hidden></div>
+            <div class="xana-view-count" aria-live="polite"></div>
             <div id="xana-audit-stage" hidden></div>
             <div id="xana-path-stage" hidden></div>
         `;
@@ -1118,8 +1129,32 @@ import {
             const nextHeight = Math.min(Math.max(searchInput.scrollHeight, 24), 128);
             searchInput.style.height = `${nextHeight}px`;
             searchWrap?.classList.toggle("has-multiline", nextHeight > 40);
+            const searcher = graphEl.querySelector('.xana-searcher');
+            if (searcher) graphEl.style.setProperty('--xana-content-top', `${searcher.offsetTop + searcher.offsetHeight + 12}px`);
         }
 
+        graphEl.querySelector("[data-depth-select]")?.addEventListener("change", event => {
+            state.depth = Number(event.target.value);
+            saveSetting(STORAGE_KEYS.depth, state.depth);
+            renderVisibleGraph(state);
+        });
+        graphEl.querySelectorAll("[data-filter-preset]").forEach(button=>button.addEventListener("click",()=>{
+            const all = button.dataset.filterPreset === "all";
+            state.enabledTypes = new Set(nodeTypesFromNodes(state.allNodes).filter(type=>all || !["schema","media","revision","relationship"].includes(type)));
+            state.enabledMediaTypes = new Set(DEFAULT_MEDIA_TYPES);
+            state.enabledRelationshipTypes = new Set(relationshipTypesFromEdges(state.allEdges));
+            state.enabledSubtypes = new Set(subtypesFromNodes(state.allNodes));
+            for (const [attribute, key] of [["data-type","enabledTypes"],["data-media-type","enabledMediaTypes"],["data-relationship-type","enabledRelationshipTypes"],["data-subtype-filter","enabledSubtypes"]]) {
+                saveSetting(STORAGE_KEYS[key], [...state[key]]);
+                graphEl.querySelectorAll(`input[${attribute}]`).forEach(input=>input.checked=state[key].has(input.getAttribute(attribute)));
+            }
+            saveSetting("xananode.enabledTypesVersion", FILTER_SCHEMA_VERSION);
+            if (button.dataset.filterPreset === "reset") {
+                state.depth = 1; saveSetting(STORAGE_KEYS.depth,1);
+                graphEl.querySelector('[data-depth-select]').value='1';
+            }
+            renderVisibleGraph(state);
+        }));
         graphEl.querySelectorAll("[data-depth]").forEach((button) => {
             button.addEventListener("click", () => {
                 graphEl.querySelectorAll("[data-depth]").forEach((b) => {
@@ -1315,6 +1350,19 @@ import {
             });
         });
 
+        graphEl.querySelectorAll("[data-view-option]").forEach(select => {
+            const key = select.dataset.viewOption;
+            select.value = state.displaySettings[key];
+            select.addEventListener("change", () => {
+                state.displaySettings[key] = select.value;
+                saveSetting(STORAGE_KEYS[key], select.value);
+                renderVisibleGraph(state);
+            });
+        });
+        graphEl.querySelector("#xana-tree-stage").addEventListener("click", event => {
+            const button = event.target.closest("[data-tree-node]");
+            if (button) travelToNode(button.dataset.treeNode, state, true);
+        });
         graphEl.querySelectorAll("[data-display-setting]").forEach((button) => {
             button.addEventListener("click", () => {
                 const key = button.getAttribute("data-display-setting");
@@ -1447,8 +1495,8 @@ import {
             state.auditMode = false;
             if (auditRunButton) {
                 auditRunButton.classList.remove("audit-active", "audit-pass", "audit-fail");
-                auditRunButton.textContent = "Run schema audit";
-                auditRunButton.title = "Run schema audit";
+                auditRunButton.textContent = "Check published data";
+                auditRunButton.title = "Check published data";
             }
             renderAuditResults(state);
             if (toolsPopover) toolsPopover.hidden = true;
@@ -1470,7 +1518,7 @@ import {
             if (homeId) travelToNode(homeId, state, true);
         });
 
-        // Attribution "XanaNode" text â†’ navigate to the xananode node
+        // Attribution "XanaNode" text → navigate to the xananode node
         graphEl.querySelector("[data-home-jump]")?.addEventListener("click", () => {
             const id = state.allNodes.some((n) => n.id === "xananode") ? "xananode" : "knowledge-substrate";
             travelToNode(id, state, true);
@@ -1485,7 +1533,7 @@ import {
             }
         });
 
-        // Tour speed input â€” update dwell time immediately and persist
+        // Tour speed input — update dwell time immediately and persist
         graphEl.querySelector("[data-tour-speed]")?.addEventListener("input", (e) => {
             const secs = Math.max(3, Math.min(120, Number(e.target.value) || 9));
             TOUR_DWELL_MS = secs * 1000;
@@ -1503,6 +1551,11 @@ import {
 
     function hydrateMedia(allNodes) {
         const nodesById = new Map(allNodes.map((node) => [node.id, node]));
+        const aliases = new Map();
+        for (const node of allNodes) if (node.local_id) {
+            aliases.set(node.local_id, aliases.has(node.local_id) ? null : node);
+        }
+        for (const [id, node] of aliases) if (node && !nodesById.has(id)) nodesById.set(id, node);
         const nodesByProtocolId = new Map(allNodes
             .filter((node) => node.protocol_id)
             .map((node) => [node.protocol_id, node]));
@@ -1577,45 +1630,39 @@ import {
     }
 
     function runSearch(query, state) {
-        const searchPlan = buildSearchPlan(query);
-        const normalizedQuery = searchPlan.normalized;
-
-        if (!normalizedQuery) {
-            state.searchResults = [];
-            state.searchPlan = searchPlan;
-            renderSearchResults(state);
-            return;
-        }
-
-        const queryTokens = searchPlan.tokens;
-
-        state.searchResults = state.allNodes
-            .map((node) => {
-                const haystack = buildNodeSearchText(node);
-                const score = scoreSearchResult(node, haystack, normalizedQuery, queryTokens);
-
-                return {
-                    node,
-                    score,
-                    snippet: makeSearchSnippet(node, queryTokens)
-                };
-            })
-            .filter((result) => result.score > 0)
-            .sort((a, b) => {
-                if (b.score !== a.score) return b.score - a.score;
-
-                const aImportance = Number(a.node.importance || 0);
-                const bImportance = Number(b.node.importance || 0);
-
-                if (bImportance !== aImportance) return bImportance - aImportance;
-
-                return String(a.node.title || "").localeCompare(String(b.node.title || ""));
-            })
-            .slice(0, 30);
-
-        state.searchPlan = searchPlan;
+        const next = buildSharedViewerSearchState(state.allNodes, query, { limit: 30 });
+        state.searchState = next;
+        state.searchResults = next.results || [];
+        state.searchPlan = next.plan || { display: "" };
         renderSearchResults(state);
         trackSearch(query, state.searchResults.length);
+    }
+
+    function nodeTypesFromNodes(nodes = []) {
+        const values = new Set();
+        for (const node of nodes || []) {
+            const type = String(node?.type || "").trim();
+            if (type) values.add(type);
+        }
+        return [...values];
+    }
+
+    function loadSavedTypeFilters(allNodes = []) {
+        const availableTypes = nodeTypesFromNodes(allNodes);
+        const savedTypes = loadSetting(STORAGE_KEYS.enabledTypes, null);
+        const savedVersion = Number(loadSetting("xananode.enabledTypesVersion", 0) || 0);
+        if (!savedTypes || !Array.isArray(savedTypes) || savedVersion < FILTER_SCHEMA_VERSION) {
+            saveSetting("xananode.enabledTypesVersion", FILTER_SCHEMA_VERSION);
+            const essentials = availableTypes.filter(type=>!["schema","media","revision","relationship"].includes(type));
+            saveSetting(STORAGE_KEYS.enabledTypes, essentials);
+            return essentials;
+        }
+        const allowed = new Set(availableTypes);
+        const filtered = savedTypes.filter((type) => allowed.has(type));
+        const next = filtered;
+        saveSetting("xananode.enabledTypesVersion", FILTER_SCHEMA_VERSION);
+        saveSetting(STORAGE_KEYS.enabledTypes, next);
+        return next;
     }
 
     function renderSearchResults(state) {
@@ -1633,32 +1680,36 @@ import {
             return;
         }
 
-        const interpretedQuery = state.searchPlan?.display || "";
+        const searchState = state.searchState || { plan: state.searchPlan || { display: "" }, results: state.searchResults || [], meta: "" };
+        const interpretedQuery = searchState.plan?.display || "";
 
-        if (!state.searchResults.length) {
+        if (searchState.meta) {
+            metaEl.textContent = searchState.meta;
+        } else if (!searchState.results?.length) {
             metaEl.textContent = interpretedQuery && interpretedQuery !== query
                 ? `No matches for ${interpretedQuery}.`
                 : "No matches.";
+        } else {
+            metaEl.textContent = `${searchState.results.length} match${searchState.results.length === 1 ? "" : "es"}`;
+        }
+
+        if (!searchState.results?.length) {
             resultsEl.hidden = true;
             resultsEl.innerHTML = "";
             return;
         }
-
-        metaEl.textContent = interpretedQuery && interpretedQuery !== query
-            ? `${state.searchResults.length} match${state.searchResults.length === 1 ? "" : "es"} for ${interpretedQuery}`
-            : `${state.searchResults.length} match${state.searchResults.length === 1 ? "" : "es"}`;
         resultsEl.hidden = false;
 
         resultsEl.innerHTML = `
             <ol>
-                ${state.searchResults.slice(0, 10).map((result) => {
+                ${searchState.results.slice(0, 10).map((result) => {
             const node = result.node;
 
             return `
                         <li>
                             <button type="button" data-search-jump="${escapeHtml(node.id)}">
                                 <span class="xana-search-result-title">${escapeHtml(node.title || node.id)}</span>
-                                <span class="xana-search-result-meta">${escapeHtml(node.type || "node")} Â· score ${Math.round(result.score)}${(node.youtube_url || node.primary_media_node?.youtube_url) ? " Â· YouTube video" : ""}</span>
+                                <span class="xana-search-result-meta">${escapeHtml(node.type || "node")} · score ${Math.round(result.score)}${(node.youtube_url || node.primary_media_node?.youtube_url) ? " · YouTube video" : ""}</span>
                                 ${result.snippet ? `<span class="xana-search-result-snippet">${escapeHtml(result.snippet)}</span>` : ""}
                             </button>
                         </li>
@@ -1674,29 +1725,6 @@ import {
                 travelToNode(id, state, true);
             });
         });
-    }
-
-    function buildNodeSearchText(node) {
-        return normalizeSearchText([
-            node.id,
-            node.title,
-            node.type,
-            node.summary,
-            node.content,
-            stripHtml(node.html || ""),
-            node.url,
-            node.youtube_url,
-            node.primary_media_node?.youtube_url,
-            node.youtube_url ? "youtube video" : "",
-            node.primary_media_node?.youtube_url ? "youtube video" : "",
-            node.media_type,
-            node.creator,
-            node.source_name,
-            node.rights_status,
-            node.caption,
-            Array.isArray(node.tags) ? node.tags.join(" ") : "",
-            Array.isArray(node.aliases) ? node.aliases.join(" ") : ""
-        ].filter(Boolean).join(" "));
     }
 
     function resolveProtocolAddress(value, state) {
@@ -1722,7 +1750,8 @@ import {
     }
 
     function findFragmentRecord(nodeId, fragmentId, rawAddress, state) {
-        const versions = state.fragmentsData?.nodes?.[nodeId]?.versions || {};
+        const sourceNode = state.allNodes.find(node => node.id === nodeId);
+        const versions = (state.fragmentsData?.nodes?.[nodeId] || state.fragmentsData?.nodes?.[sourceNode?.local_id])?.versions || {};
         for (const version of Object.values(versions)) {
             const metadata = version?.metadata || {};
             for (const fragment of Object.values(metadata)) {
@@ -1770,97 +1799,73 @@ import {
         }
     }
 
-    function scoreSearchResult(node, haystack, normalizedQuery, queryTokens) {
-        let score = 0;
-
-        if (!haystack) return 0;
-
-        const title = normalizeSearchText(node.title || "");
-        const id = normalizeSearchText(node.id || "");
-        const summary = normalizeSearchText(node.summary || "");
-
-        if (id === normalizedQuery) score += 120;
-        if (title === normalizedQuery) score += 100;
-        if (title.includes(normalizedQuery)) score += 70;
-        if (id.includes(normalizedQuery)) score += 55;
-        if (summary.includes(normalizedQuery)) score += 35;
-        if (haystack.includes(normalizedQuery)) score += 25;
-
-        queryTokens.forEach((token) => {
-            if (title.includes(token)) score += 18;
-            if (id.includes(token)) score += 14;
-            if (summary.includes(token)) score += 10;
-            if (haystack.includes(token)) score += 5;
-        });
-
-        const tokenMatches = queryTokens.filter((token) =>
-            title.includes(token) ||
-            id.includes(token) ||
-            summary.includes(token) ||
-            haystack.includes(token)
-        ).length;
-
-        if (queryTokens.length) {
-            const coverage = tokenMatches / queryTokens.length;
-            score += coverage * 40;
-            if (queryTokens.length >= 3 && coverage < 0.34) score -= 18;
-            if (queryTokens.length >= 5 && coverage < 0.2) score -= 30;
-        }
-
-        score += Number(node.importance || 0);
-
-        return score;
-    }
-
-    function makeSearchSnippet(node, queryTokens) {
-        const source = stripHtml(node.summary || node.content || node.html || "");
-        const text = source.replace(/\s+/g, " ").trim();
-
-        if (!text) return "";
-
-        const lower = text.toLowerCase();
-        const firstMatch = queryTokens
-            .map((token) => lower.indexOf(token))
-            .filter((index) => index >= 0)
-            .sort((a, b) => a - b)[0];
-
-        if (firstMatch === undefined) {
-            return text.length > 140 ? `${text.slice(0, 140)}â€¦` : text;
-        }
-
-        const start = Math.max(0, firstMatch - 55);
-        const end = Math.min(text.length, firstMatch + 120);
-        const prefix = start > 0 ? "â€¦" : "";
-        const suffix = end < text.length ? "â€¦" : "";
-
-        return `${prefix}${text.slice(start, end)}${suffix}`;
-    }
 
     function renderVisibleGraph(state, options = {}) {
         if (!state) return;
+        syncGraphCanvasSize(state);
 
         _navGen++;
         _revealTimers.forEach((id) => window.clearTimeout(id));
         _revealTimers = [];
 
-        const { visible, graph: graphModel } = buildViewerGraphModel(state.allNodes, state.allEdges, {
+        const runtime = buildSharedViewerProjectionState({
+            nodes: state.allNodes,
+            relationships: state.allEdges,
+            normalizeId: (value) => String(value || "").trim().toLowerCase(),
             focusId: state.focusId,
-            maxDepth: state.depth,
+            depth: state.depth,
+            exhaustive: true,
+            clampToViewport: false,
+            edgeScope: state.displaySettings.edgeScope,
+            edgeLabels: state.displaySettings.edgeLabels,
+            iconSrcForNode: node => node.source_icon_svg || "",
             enabledTypes: state.enabledTypes,
             enabledMediaTypes: state.enabledMediaTypes,
             enabledRelationshipTypes: state.enabledRelationshipTypes,
             enabledSubtypes: state.enabledSubtypes,
             registry: state.projectionRegistry,
-            width: 900,
-            height: 620,
+            preparedNodes: true,
+            materializeRelationships: false,
             edgeScore: (edge) => scoreViewerEdge(edge, state.allNodes, state.focusId),
-            labelForEdge: (edge) => humanLabel(edge.type || "related_to")
+            ariaLabel: "XanaNode graph projection",
+            findTitleById: (id) => state.allNodes.find((node) => node.id === id)?.title || id,
+            surfaceClass: "graph-surface",
+            captionClass: "xana-graph-caption",
+            searchInput: state.searchQuery || "",
+            searchLimit: 30,
+            controls: {
+                tourActive: state.tourActive,
+                settingsOpen: false,
+                toolsOpen: false,
+                filtersOpen: false
+            },
+            assetResolverOptions: {
+                normalizeSiteAssetUrl
+            }
         });
+        const presentation = runtime.presentation;
+        const { visible, graph: graphModel } = presentation;
+        graphEl.querySelector(".xana-view-count").textContent = `${visible.nodes.length} visible nodes · ${visible.edges.length} connections`;
+        const searcher = graphEl.querySelector('.xana-searcher');
+        const top = searcher.offsetTop + searcher.offsetHeight + 12;
+        graphEl.style.setProperty('--xana-content-top', `${top}px`);
+        const treeMode = state.displaySettings.viewerMode === "tree";
+        document.documentElement.dataset.xanaView = treeMode ? "tree" : "map";
+        graphEl.querySelector("#xana-stage").hidden = treeMode;
+        const treeStage = graphEl.querySelector("#xana-tree-stage");
+        treeStage.hidden = !treeMode;
+        if (treeMode) treeStage.innerHTML = buildSharedViewerTreeMarkup(visible.nodes, visible.edges, {
+            focusId: state.focusId, assetResolverOptions: { normalizeSiteAssetUrl },
+            iconSrcForNode: node => node.source_icon_svg || ""
+        });
+        graphEl.querySelectorAll('[data-view-option="edgeScope"], [data-view-option="edgeLabels"]').forEach(select => select.disabled = treeMode);
 
         const focusNode = visible.nodes.find((node) => node.id === state.focusId) || state.allNodes.find((node) => node.id === state.focusId) || null;
         state.graphModel = graphModel;
         state.graph?.render?.(graphModel, {
-            preserveViewport: Boolean(options.preserveViewport && state.hasRenderedGraph),
+            viewport: runtime.viewport,
+            frame: runtime.frame,
+            preserveViewport: false,
             stagedReveal: Boolean(options.stagedReveal)
         });
 
@@ -1883,14 +1888,11 @@ import {
         }
 
         if (options.updateUrl) {
-            updateUrl(state.focusId, false);
+            updateUrl(state.focusId, false, state);
         }
 
         trackNodeView(focusNode);
 
-        if (!options.preserveViewport || !state.hasRenderedGraph) {
-            fitReadableNeighborhood(state.graph);
-        }
         state.hasRenderedGraph = true;
 
         refreshAliveMotion(state);
@@ -1898,18 +1900,22 @@ import {
 
     function createGraphView(stageEl, state) {
         const view = {
-            viewport: loadGraphViewport(),
+            viewport: { ...DEFAULT_VIEWER_GRAPH_VIEWPORT },
             graphModel: { nodes: [], edges: [], distances: {}, focusId: state.focusId },
+            frame: null,
             travelFrame: null,
             isPanning: false,
             panStart: null,
             render(graphModel, options = {}) {
                 this.graphModel = graphModel || { nodes: [], edges: [], distances: {}, focusId: state.focusId };
-                if (!options.preserveViewport || !this.viewport) {
-                    this.viewport = fitGraphViewport(this.graphModel.nodes || []);
+                this.frame = options.frame || null;
+                if (options.viewport) {
+                    this.viewport = { ...options.viewport };
+                } else if (!options.preserveViewport || !this.viewport) {
+                    this.viewport = this.graphModel.fitViewport || fitSharedViewerGraphViewport(this.graphModel.nodes || [], state.graphCanvasSize);
                 }
                 saveGraphViewport(this.viewport);
-                stageEl.innerHTML = buildGraphStageMarkup(this.graphModel, this.viewport, state, options);
+                stageEl.innerHTML = this.frame?.markup || "";
                 bindGraphInteractions(stageEl, state, this);
                 this.applyViewport();
             },
@@ -1976,10 +1982,11 @@ import {
             },
             resize() {
                 if (!this.graphModel) return;
+                syncGraphCanvasSize(state);
                 this.applyViewport();
             },
             fit() {
-                this.viewport = fitGraphViewport(this.graphModel.nodes || []);
+                this.viewport = this.graphModel.fitViewport || fitSharedViewerGraphViewport(this.graphModel.nodes || [], state.graphCanvasSize);
                 saveGraphViewport(this.viewport);
                 this.applyViewport();
             },
@@ -2005,13 +2012,7 @@ import {
             graphPointFromClient(clientX, clientY) {
                 const svg = stageEl.querySelector(".xana-graph-svg");
                 const rect = svg?.getBoundingClientRect();
-                if (!rect || !this.viewport) return { x: 0, y: 0 };
-                const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * 900;
-                const svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * 620;
-                return {
-                    x: (svgX - this.viewport.x) / this.viewport.scale,
-                    y: (svgY - this.viewport.y) / this.viewport.scale
-                };
+                return viewerGraphPointFromClient(clientX, clientY, rect, this.viewport, state.graphCanvasSize);
             },
             moveNode(nodeId, x, y) {
                 const node = this.graphModel?.nodes?.find((candidate) => candidate.id === nodeId);
@@ -2053,7 +2054,7 @@ import {
                 }
             },
             redraw() {
-                stageEl.innerHTML = buildGraphStageMarkup(this.graphModel, this.viewport, state, {});
+                stageEl.innerHTML = this.frame?.markup || "";
                 bindGraphInteractions(stageEl, state, this);
                 this.applyViewport();
             },
@@ -2068,136 +2069,8 @@ import {
         return view;
     }
 
-    function buildGraphStageMarkup(graphModel, viewport, state, options = {}) {
-        const nodes = graphModel.nodes || [];
-        const edges = graphModel.edges || [];
-        const stagedClass = options.stagedReveal ? " is-staged" : "";
-        const caption = graphModel.focusId
-            ? `${nodes.length} visible node${nodes.length === 1 ? "" : "s"} connected to ${escapeHtml(state.allNodes.find((node) => node.id === graphModel.focusId)?.title || graphModel.focusId)}`
-            : `${nodes.length} visible node${nodes.length === 1 ? "" : "s"}`;
-
-        return `
-            <svg class="xana-graph-svg${stagedClass}" viewBox="0 0 900 620" role="img" aria-label="XanaNode graph projection">
-                <defs>
-                    ${nodes.filter((node) => node.style?.fills?.length > 1).map((node) => {
-                        const colors = node.style.fills;
-                        return `
-                            <linearGradient id="${graphNodeGradientId(node)}" gradientUnits="objectBoundingBox" x1="0%" y1="0%" x2="100%" y2="100%">
-                                ${colors.map((color, index) => `<stop offset="${Math.round((index / Math.max(1, colors.length - 1)) * 100)}%" stop-color="${escapeHtml(color)}"></stop>`).join("")}
-                            </linearGradient>
-                        `;
-                    }).join("")}
-                    ${edges.map((edge) => `
-                        <marker id="${graphEdgeMarkerId(edge)}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-                            <path d="M 0 0 L 10 5 L 0 10 z" fill="${escapeHtml(edge.style.color)}"></path>
-                        </marker>
-                    `).join("")}
-                </defs>
-                <rect class="graph-surface" x="0" y="0" width="900" height="620"></rect>
-                <g class="graph-layer" transform="translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})">
-                    ${edges.map((edge) => buildGraphEdgeMarkup(edge)).join("")}
-                    ${nodes.map((node) => buildGraphNodeMarkup(node, state)).join("")}
-                </g>
-                <g class="graph-travel-layer"></g>
-            </svg>
-            <div class="xana-graph-caption">${caption}</div>
-        `;
-    }
-
     function buildGraphTravelOverlayMarkup(fromNode, toNode, viewport, options = {}) {
         return buildReadableTravelOverlayMarkup(fromNode, toNode, viewport, options);
-    }
-
-    function buildGraphEdgeMarkup(edge) {
-        const targetInset = Math.max(22, Number(edge.target?.r || 24) + 8);
-        const sourceInset = Math.max(12, Number(edge.source?.r || 24) + 3);
-        const path = projectionEdgePath(edge, { sourceInset, targetInset });
-        const arrow = projectionEdgeArrowPoints(edge, 11, targetInset).map(([x, y]) => `${x},${y}`).join(" ");
-        const weight = Number(edge.style?.strokeWidth || 2.4);
-        const opacity = Number(edge.opacity || 1);
-        const arrowOpacity = Number(edge.arrowOpacity || opacity);
-        let label = "";
-        if (edge.showLabel !== false) {
-            const labelText = escapeHtml(edge.label || humanLabel(edge.type || "related_to"));
-            const pm = path.match(/M\s*([\d.-]+)\s+([\d.-]+)\s+Q\s*([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)/);
-            if (pm) {
-                const [psx, psy, pcx, pcy, ptx, pty] = pm.slice(1).map(Number);
-                const goesLeft = ptx < psx;
-                const textD = goesLeft ? `M ${ptx} ${pty} Q ${pcx} ${pcy} ${psx} ${psy}` : path;
-                const startOffset = goesLeft ? "25%" : "75%";
-                const safeKey = edge.key.replace(/[^a-zA-Z0-9]/g, "_");
-                label = `<defs><path id="ep-${safeKey}" d="${textD}"/></defs><text class="graph-edge-label" opacity="${Math.min(1, opacity + 0.15)}"><textPath href="#ep-${safeKey}" startOffset="${startOffset}" dy="-5">${labelText}</textPath></text>`;
-            }
-        }
-        return `
-            <g class="graph-edge distance-${edge.distance || 1} ${edge.source.id === edge.target.id ? "self-edge" : ""}" data-edge-key="${escapeHtml(edge.key)}" data-edge-source="${escapeHtml(edge.source.id)}" data-edge-target="${escapeHtml(edge.target.id)}" style="--reveal-delay: ${Math.min(420, Number(edge.distance || 1) * 90)}ms; --graph-depth-opacity: ${opacity}">
-                <path d="${path}" fill="none" stroke="${escapeHtml(edge.style.color)}" stroke-width="${weight}" stroke-dasharray="${escapeHtml(edge.style.dash || "")}" opacity="${opacity}"></path>
-                <polygon points="${arrow}" fill="${escapeHtml(edge.style.color)}" opacity="${arrowOpacity}"></polygon>
-                ${label}
-            </g>
-        `;
-    }
-
-    function buildGraphNodeMarkup(node, state) {
-        const fill = node.style?.fills?.length > 1 ? `url(#${graphNodeGradientId(node)})` : escapeHtml(node.style?.fills?.[0] || "#55d6be");
-        const radius = node.r || (node.selected ? 46 : 32);
-        const mediaSrcRaw = node.image || "";
-        const mediaSrc = mediaSrcRaw && !/^(https?:|data:|blob:|file:)/i.test(mediaSrcRaw)
-            ? `/${mediaSrcRaw.replace(/^\/+/, "")}`
-            : mediaSrcRaw;
-        const hasMedia = Boolean(mediaSrc);
-        const labelLines = wrapProjectionText(node.title || node.id || "Untitled", { maxCharsPerLine: node.selected ? 18 : 16 });
-        const labelOpacity = Number(node.labelOpacity || 1);
-        const nodeOpacity = Number(node.opacity || 1);
-        const strokeOpacity = Number(node.strokeOpacity || nodeOpacity);
-        const rawTypeLabel = node.type || "node";
-        const rawSubtype = node.subtype || "";
-        const chipText = rawSubtype ? `${rawTypeLabel} / ${rawSubtype}` : rawTypeLabel;
-        const typeLabel = node.showType === false ? "" : escapeHtml(chipText);
-        const longestLabelLine = Math.max(8, ...labelLines.map((line) => line.length));
-        const labelWidth = Math.min(240, Math.max(72, longestLabelLine * 8 + 22));
-        const labelHeight = Math.max(22, labelLines.length * 14 + 8);
-        const typeWidth = Math.min(132, Math.max(44, String(chipText).length * 6.2 + 18));
-        const labelY = -radius - labelHeight - 8;
-        const typeY = radius + 4;
-        const iconLabel = node.style?.projection?.iconLabel || rawTypeLabel.slice(0, 2).toUpperCase();
-        const iconAssetPath = node.style?.projection?.subtypeAssetPath || node.style?.projection?.assetPath || "";
-        const iconAssetSrc = iconAssetPath ? `/${String(iconAssetPath).replace(/^\/+/, "")}` : "";
-        const imageRadius = Math.max(8, radius - 7);
-        const clipId = `xana-node-clip-${String(node.id || node.key || "node").replace(/[^a-z0-9_-]/gi, "-")}`;
-        const labelTextMarkup = labelLines.map((line, index) => `
-            <tspan x="0" dy="${index === 0 ? 0 : 14}">${escapeHtml(line)}</tspan>
-        `).join("");
-        const labelMarkup = node.showLabel === false ? "" : `
-            <g class="graph-node-title-chip graph-node-title-chip--top" opacity="${labelOpacity}">
-                <rect x="${-labelWidth / 2}" y="${labelY}" width="${labelWidth}" height="${labelHeight}" rx="6"></rect>
-                <text class="graph-node-title" text-anchor="middle" y="${labelY + 15}" fill="#f8fafc">${labelTextMarkup}</text>
-            </g>
-        `;
-        const centerMarkup = hasMedia ? `
-            <clipPath id="${clipId}">
-                <circle r="${imageRadius}"></circle>
-            </clipPath>
-            <image class="graph-node-media" href="${escapeHtml(mediaSrc)}" x="${-imageRadius}" y="${-imageRadius}" width="${imageRadius * 2}" height="${imageRadius * 2}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})"></image>
-        ` : iconAssetSrc ? `
-            <image class="graph-node-type-media" href="${escapeHtml(iconAssetSrc)}" x="${-imageRadius}" y="${-imageRadius}" width="${imageRadius * 2}" height="${imageRadius * 2}" preserveAspectRatio="xMidYMid meet"></image>
-        ` : `
-            <text class="graph-node-icon" text-anchor="middle" y="8" fill="${escapeHtml(node.style?.text || "#06131a")}">${escapeHtml(iconLabel)}</text>
-        `;
-        const typeMarkup = typeLabel ? `
-            <g class="graph-type-badge" opacity="${Math.min(0.76, labelOpacity)}">
-                <rect x="${-typeWidth / 2}" y="${typeY}" width="${typeWidth}" height="18" rx="9"></rect>
-                <text class="graph-type" text-anchor="middle" y="${typeY + 13}" fill="#9ff7e8">${typeLabel}</text>
-            </g>
-        ` : "";
-        return `
-            <g class="graph-node ${node.selected ? "selected" : ""} distance-${node.distance || 0}" transform="translate(${node.x} ${node.y})" data-node-id="${escapeHtml(node.id)}" title="${escapeHtml(node.title || node.id || "Untitled")}" opacity="${nodeOpacity}" style="--reveal-delay: ${Math.min(560, Number(node.distance || 0) * 110)}ms; --graph-depth-opacity: ${nodeOpacity}">
-                <circle r="${radius}" fill="${fill}" stroke="${escapeHtml(node.style?.outline || "#ffffff")}" stroke-width="${node.selected ? 5 : 2.4}" stroke-opacity="${strokeOpacity}"></circle>
-                ${centerMarkup}
-                ${labelMarkup}
-                ${typeMarkup}
-            </g>
-        `;
     }
 
     function bindGraphInteractions(stageEl, state, view) {
@@ -2304,16 +2177,30 @@ import {
         return node.selected ? 46 : node.distance === 1 ? 34 : node.distance === 2 ? 29 : node.distance === 3 ? 24 : 20;
     }
 
-    function fitGraphViewport(nodes = []) {
-        const readableNodes = nodes.filter((node) => node.selected || Number(node.distance || 0) <= 1);
-        const targetNodes = readableNodes.length ? readableNodes : nodes;
-        return fitReadableProjectionViewport(targetNodes, {
-            padding: getFitPadding(),
-            width: 900,
-            height: 620,
-            maxScale: 1.45,
-            minScale: 0.66
+    function syncGraphCanvasSize(state) {
+        const stageEl = document.getElementById("xana-stage");
+        const bounds = stageEl?.getBoundingClientRect?.();
+        const nextSize = measureViewerCanvasSize(stageEl);
+        const current = state.graphCanvasSize || normalizeViewerCanvasSize();
+        if (current.width === nextSize.width && current.height === nextSize.height) {
+            return false;
+        }
+        state.graphCanvasSize = nextSize;
+        return true;
+    }
+
+    function bindGraphCanvasSizing(stageEl, state) {
+        syncGraphCanvasSize(state);
+        if (!stageEl || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => {
+            const changed = syncGraphCanvasSize(state);
+            if (!changed || !state.graph) return;
+            renderVisibleGraph(state, {
+                updateUrl: false,
+                preserveViewport: true
+            });
         });
+        observer.observe(stageEl);
     }
 
     function scaleGraphViewport(viewport, factor = 1) {
@@ -2332,23 +2219,17 @@ import {
     function trimLabel(value, max) {
         const text = String(value || "");
         if (text.length <= max) return text;
-        return `${text.slice(0, Math.max(0, max - 1))}â€¦`;
+        return `${text.slice(0, Math.max(0, max - 1))}…`;
     }
 
     function saveGraphViewport(viewport) {
-        if (!viewport) return;
-        saveSetting(STORAGE_KEYS.graphZoom, viewport.scale);
-        saveSetting(STORAGE_KEYS.graphPan, { x: viewport.x, y: viewport.y });
+        // Graph camera persistence belongs in a shared viewer controller, not
+        // in Hugo alone. Keeping this a no-op prevents stale browser state from
+        // making Hugo and Studio render the same graph differently.
     }
 
     function loadGraphViewport() {
-        const zoom = Number(loadSetting(STORAGE_KEYS.graphZoom, 1)) || 1;
-        const pan = loadSetting(STORAGE_KEYS.graphPan, null) || {};
-        return {
-            x: Number(pan.x || 0),
-            y: Number(pan.y || 0),
-            scale: clampNumber(zoom, 0.42, 2.9, 1)
-        };
+        return null;
     }
 
     function trimLabelText(value, max) {
@@ -2638,7 +2519,7 @@ import {
 
         let cursor = 60;
 
-        // Wave 0 â€” the node we just came from (appears before the rest, anchors context)
+        // Wave 0 — the node we just came from (appears before the rest, anchors context)
         const prevNode = previousFocusId ? cy.getElementById(previousFocusId) : null;
         const hasPrev = prevNode && prevNode.length && prevNode.id() !== focusId;
 
@@ -2649,7 +2530,7 @@ import {
             cursor += 160;
         }
 
-        // Wave 1 â€” distance-1 nodes, heaviest first
+        // Wave 1 — distance-1 nodes, heaviest first
         const d1 = cy.nodes(".distance-1")
             .filter((n) => !hasPrev || n.id() !== prevNode.id())
             .sort((a, b) => Number(b.data("importance") || 3) - Number(a.data("importance") || 3));
@@ -2661,7 +2542,7 @@ import {
 
         cursor += Math.max(d1.length, 1) * 60 + 200;
 
-        // Wave 2 â€” distance-2 nodes, heaviest first
+        // Wave 2 — distance-2 nodes, heaviest first
         const d2 = cy.nodes(".distance-2")
             .sort((a, b) => Number(b.data("importance") || 3) - Number(a.data("importance") || 3));
 
@@ -2671,7 +2552,7 @@ import {
 
         cursor += Math.max(d2.length, 1) * 40 + 220;
 
-        // Wave 3 â€” distance-3 nodes, subtle drift in
+        // Wave 3 — distance-3 nodes, subtle drift in
         cy.nodes(".distance-3").forEach((node, i) => {
             revealNode(node, 0.16, cursor + i * 25, 580);
         });
@@ -2687,7 +2568,7 @@ import {
         }, cursor);
     }
 
-    // â”€â”€ Guided Tour â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Guided Tour ──────────────────────────────────────────────────────────
 
     function updateTourButton() {
         const tourBtn = graphEl.querySelector("[data-tour-toggle]");
@@ -2712,11 +2593,23 @@ import {
 
     function startTour(state) {
         TOUR_DWELL_MS = getViewerTimedDwellMs({ timedSeconds: loadSetting(STORAGE_KEYS.tourSpeed, 9) || 9 });
-        state.tourActive = true;
-        state.tourIndex = 0;
-        state.tourVisited = new Set([state.focusId].filter(Boolean));
-        state.tourRecent = [state.focusId].filter(Boolean);
-        state.activeTrail = buildActiveTrail(state);
+        invalidatePlaybackCycle();
+        Object.assign(state, startViewerPlaybackSessionForNode(
+            state.allNodes.find((node) => node.id === state.focusId) || { id: state.focusId },
+            state.allNodes,
+            {
+                focusId: state.focusId,
+                tourActive: true,
+                playback: true,
+                normalizeId: (value) => String(value || "").trim(),
+                trailOptions: {
+                    nodeIds: state.nodeIds,
+                    allEdges: state.allEdgesRaw,
+                    playback: true,
+                    normalizeId: (value) => String(value || "").trim()
+                }
+            }
+        ));
         graphEl.dataset.tourActive = "1";
         updateTourButton();
         panelEl.scrollTop = 0;
@@ -2731,6 +2624,7 @@ import {
     }
 
     function stopTour(state) {
+        invalidatePlaybackCycle();
         state.tourActive = false;
         state.activeTrail = null;
         state.trailChoicePending = false;
@@ -2746,6 +2640,18 @@ import {
     function clearTourTimers() {
         if (_tourTimer) { window.clearTimeout(_tourTimer); _tourTimer = null; }
         if (_tourScrollInterval) { window.cancelAnimationFrame(_tourScrollInterval); _tourScrollInterval = null; }
+    }
+
+    function clearNarrationAdvanceTimer() {
+        if (_narrationAdvanceTimer) {
+            window.clearTimeout(_narrationAdvanceTimer);
+            _narrationAdvanceTimer = null;
+        }
+    }
+
+    function invalidatePlaybackCycle() {
+        _playbackCycle += 1;
+        clearNarrationAdvanceTimer();
     }
 
     function startTourPanelScroll(durationMs = TOUR_DWELL_MS, options = {}) {
@@ -2781,14 +2687,6 @@ import {
     }
 
     function pickNextTourNode(state) {
-        if (state.activeTrail?.nodes?.length) {
-            const trailNext = pickNextTrailNode(state);
-            if (trailNext) return trailNext;
-            if (state.trailChoicePending) return null;
-            stopTour(state);
-            return null;
-        }
-
         const cy = state.cy;
         if (!cy) return null;
 
@@ -2808,18 +2706,22 @@ import {
             tourIndex: state.tourIndex || 0
         });
         state.tourIndex = choice.nextIndex;
-        const nextId = choice.nextId;
-        if (nextId) rememberTourVisit(nextId, state);
-        return nextId;
+        return choice.nextId;
     }
 
     function buildActiveTrail(state) {
         const focusNode = state.allNodes.find((node) => node.id === state.focusId);
-        return buildViewerTrailPlaybackState(focusNode, {
+        return createViewerPlaybackSessionForNode(focusNode, state.allNodes, {
+            focusId: state.focusId,
             nodeIds: state.nodeIds,
-            allEdges: state.allEdgesRaw,
-            playback: false
-        });
+            normalizeId: (value) => String(value || "").trim(),
+            trailOptions: {
+                nodeIds: state.nodeIds,
+                allEdges: state.allEdgesRaw,
+                playback: false,
+                normalizeId: (value) => String(value || "").trim()
+            }
+        })?.activeTrail || null;
     }
 
     function isTrailPlaybackActive(state) {
@@ -2832,9 +2734,22 @@ import {
 
     function stopTrailPlayback(state, options = {}) {
         if (!state?.activeTrail) return;
-        state.activeTrail.playback = false;
+        invalidatePlaybackCycle();
+        Object.assign(state, closeViewerTrailPlaybackSession({
+            tourActive: state.tourActive,
+            activeTrail: state.activeTrail,
+            trailBranchPrompt: state.trailChoicePending ? { pending: true } : null,
+            tourIndex: state.tourIndex,
+            tourVisited: state.tourVisited,
+            tourRecent: state.tourRecent,
+            previousFocusId: state.previousFocusId
+        }, {
+            stopTour: false
+        }));
+        if (options.keepTrail && state.activeTrail == null) {
+            state.activeTrail = buildActiveTrail(state);
+        }
         state.trailChoicePending = false;
-        if (!options.keepTrail) state.activeTrail = null;
         if (!state.tourActive) {
             clearTourTimers();
             closeTrailChoice();
@@ -2856,19 +2771,63 @@ import {
             stopTrailPlayback(state);
             return null;
         }
-        rememberTourVisit(choice.nextId, state);
         return choice.nextId;
     }
 
     function advanceAutoPlayback(state) {
-        const nextId = state.tourActive ? pickNextTourNode(state) : pickNextTrailNode(state);
-        if (nextId) {
-            travelToNode(nextId, state, false);
+        const cy = state.cy;
+        const visibleNodes = cy
+            ? cy.nodes().filter((node) => node.id() !== state.focusId).map((node) => ({
+                id: node.id(),
+                distance: node.distance,
+                importance: node.importance
+            }))
+            : [];
+        const playbackStep = advanceViewerPlaybackSession({
+            tourActive: state.tourActive,
+            activeTrail: state.activeTrail,
+            previousFocusId: state.previousFocusId,
+            tourRecent: state.tourRecent || [],
+            tourVisited: state.tourVisited || [],
+            tourIndex: state.tourIndex || 0
+        }, {
+            nodes: visibleNodes,
+            focusId: state.focusId,
+            normalizeId: (value) => String(value || "").trim()
+        });
+
+        state.tourIndex = playbackStep.session.tourIndex;
+        state.activeTrail = playbackStep.session.activeTrail;
+        state.trailChoicePending = false;
+
+        if (playbackStep.kind === "branch") {
+            showTrailChoice(playbackStep.branch, state);
             return;
         }
-        if (state.trailChoicePending) return;
-        if (state.tourActive) stopTour(state);
-        else stopTrailPlayback(state);
+        if (playbackStep.kind === "stop-tour") {
+            Object.assign(state, stopViewerPlaybackSession(playbackStep.session, {
+                stopTour: true,
+                stopTrail: true
+            }));
+            stopTour(state);
+            return;
+        }
+        if (playbackStep.kind === "stop-trail") {
+            Object.assign(state, stopViewerPlaybackSession(playbackStep.session, {
+                stopTrail: true
+            }));
+            stopTrailPlayback(state);
+            return;
+        }
+        if (playbackStep.nextId) {
+            Object.assign(state, applyViewerPlaybackSelection(playbackStep.session, state.focusId, {
+                nextId: playbackStep.nextId,
+                visibleCount: state.graphModel?.nodes?.length || 0,
+                normalizeId: (value) => String(value || "").trim()
+            }));
+            travelToNode(playbackStep.nextId, state, false);
+            return;
+        }
     }
 
     function showTrailChoice(branch, state) {
@@ -2900,7 +2859,12 @@ import {
             button.addEventListener("click", () => {
                 const choice = branch.choices[Number(button.getAttribute("data-trail-choice"))];
                 if (!choice?.nodes?.length) return;
-                state.activeTrail = applyViewerTrailBranchChoice(state.activeTrail, branch.after, choice);
+                state.activeTrail = applyViewerPlaybackBranchChoice({
+                    activeTrail: state.activeTrail,
+                    trailBranchPrompt: branch
+                }, choice, {
+                    normalizeId: (value) => String(value || "").trim()
+                }).activeTrail;
                 state.trailChoicePending = false;
                 closeTrailChoice();
                 travelToNode(choice.nodes[0], state, !state.tourActive);
@@ -2928,20 +2892,30 @@ import {
     function scheduleTourAdvance(state, forceTimer = false) {
         if (_tourTimer) window.clearTimeout(_tourTimer);
         if (!forceTimer && state.displaySettings?.tourMode === "narration" && state.displaySettings?.ttsNarrator && canNarrate()) return;
+        const cycleId = _playbackCycle;
 
         _tourTimer = window.setTimeout(() => {
+            if (cycleId !== _playbackCycle) return;
             if (!isAutoPlaybackActive(state)) return;
             advanceAutoPlayback(state);
             if (isAutoPlaybackActive(state) && !state.trailChoicePending) scheduleTourAdvance(state);
         }, TOUR_DWELL_MS);
     }
 
-    // â”€â”€ End Guided Tour â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── End Guided Tour ──────────────────────────────────────────────────────
 
     function travelToNode(nextId, state, pushUrl) {
         if (!nextId || nextId === state.focusId) return;
+        if (state.displaySettings.viewerMode === "tree" && state.nodeIds?.has(nextId)) {
+            state.focusId = nextId;
+            renderVisibleGraph(state, { updateUrl: pushUrl });
+            return;
+        }
         if (state.nodeIds && !state.nodeIds.has(nextId)) return;
         if (state.isTraveling) return;
+        invalidatePlaybackCycle();
+        clearTourTimers();
+        stopNarration();
         closeTransientUi(state, { clearSearch: true });
 
         if (state.graph) {
@@ -3016,7 +2990,7 @@ import {
 
             ${node.html || node.content ? `<div class="xana-node-content">${node.html || escapeHtml(node.content)}</div>` : ""}
 
-            ${renderSourceInfo(node)}
+            ${renderSourceInfo(node, relatedEdges, state.allNodes)}
 
             ${renderProtocolFooter(node)}
 
@@ -3074,72 +3048,54 @@ import {
     function renderTrailPlaylist(node, state) {
         const trailNode = node?.type === "trail" ? node : null;
         if (!trailNode) return "";
+        if (state.activeTrail?.trailId === trailNode.id) return "";
         const trailNodes = getViewerTrailPlaylistNodeIds(trailNode, {
             nodeIds: state.nodeIds,
             allEdges: state.allEdgesRaw
         });
         if (!trailNodes.length) return "";
-        const items = trailNodes
-            .map((id, index) => {
-                const target = state.allNodes.find((candidate) => candidate.id === id);
-                if (!target) return "";
-                const isActive = id === node.id;
-                return `
-                    <button type="button" data-trail-jump="${escapeHtml(target.id)}" ${isActive ? 'data-trail-current="true"' : ""}>
-                        <span>${index + 1}</span>
-                        <strong>${escapeHtml(target.title || target.id)}</strong>
-                        <em>${escapeHtml(target.type || "node")}</em>
-                    </button>
-                `;
-            })
-            .filter(Boolean)
-            .join("");
-
-        if (!items) return "";
+        const branchCount = getViewerTrailBranches(trailNode, {
+            nodeIds: state.nodeIds,
+            allEdges: state.allEdgesRaw
+        }).length;
         return `
             <section class="xana-trail-playlist" data-tts-skip>
                 <div class="xana-trail-playlist-head">
                     <span>Trail playlist</span>
                     <button type="button" data-trail-start="${escapeHtml(trailNode.id)}">Play trail</button>
                 </div>
-                <div class="xana-trail-playlist-items">${items}</div>
+                <div class="xana-trail-playlist-items">
+                    <div class="xana-trail-playlist-summary">
+                        <strong>${trailNodes.length} step${trailNodes.length === 1 ? "" : "s"}</strong>
+                        <em>${branchCount ? `${branchCount} branch${branchCount === 1 ? "" : "es"} available while playing` : "The active player handles navigation and branching."}</em>
+                    </div>
+                </div>
             </section>
         `;
     }
 
     function bindTrailPlaylist(state) {
-        panelEl.querySelectorAll("[data-trail-jump]").forEach((button) => {
-            button.addEventListener("click", () => {
-                const id = button.getAttribute("data-trail-jump");
-                const focusNode = state.allNodes.find((node) => node.id === state.focusId);
-                const trailNode = trailContextForNode(focusNode, state);
-                const trailState = buildViewerTrailPlaybackState(trailNode, {
-                    nodeIds: state.nodeIds,
-                    allEdges: state.allEdgesRaw,
-                    playback: false
-                });
-                state.activeTrail = trailState
-                    ? {
-                        ...trailState,
-                        index: Math.max(0, trailState.nodes.indexOf(id) + 1)
-                    }
-                    : null;
-                travelToNode(id, state, true);
-            });
-        });
-
         panelEl.querySelector("[data-trail-start]")?.addEventListener("click", () => {
             const trailId = panelEl.querySelector("[data-trail-start]")?.getAttribute("data-trail-start");
             const trailNode = state.allNodes.find((node) => node.id === trailId);
             if (trailNode) {
-                state.activeTrail = buildViewerTrailPlaybackState(trailNode, {
+                state.activeTrail = startViewerPlaybackSessionForNode(trailNode, state.allNodes, {
+                    focusId: state.focusId,
                     nodeIds: state.nodeIds,
-                    allEdges: state.allEdgesRaw,
-                    playback: true
-                });
+                    normalizeId: (value) => String(value || "").trim(),
+                    playback: true,
+                    trailOptions: {
+                        nodeIds: state.nodeIds,
+                        allEdges: state.allEdgesRaw,
+                        playback: true,
+                        normalizeId: (value) => String(value || "").trim()
+                    }
+                })?.activeTrail || null;
             } else {
                 state.activeTrail = buildActiveTrail(state);
-                if (state.activeTrail) state.activeTrail.playback = true;
+                if (state.activeTrail) {
+                    state.activeTrail = setViewerTrailPlayback({ activeTrail: state.activeTrail }, true).activeTrail;
+                }
             }
             const nextId = pickNextTrailNode(state);
             if (nextId) travelToNode(nextId, state, true);
@@ -3173,7 +3129,8 @@ import {
         }).filter(Boolean).join("");
 
         const prevDisabled = currentIndex <= 0 ? "disabled" : "";
-        const nextDisabled = currentIndex >= activeTrail.nodes.length - 1 ? "disabled" : "";
+        const pendingBranch = activeTrail.branches?.some(branch => branch.after === state.focusId && !activeTrail.branchChoices?.[branch.after]);
+        const nextDisabled = currentIndex >= activeTrail.nodes.length - 1 && !pendingBranch ? "disabled" : "";
         const playbackLabel = isTrailPlaybackActive(state) ? "Pause" : "Resume";
 
         playerEl.hidden = false;
@@ -3202,10 +3159,13 @@ import {
             button.addEventListener("click", () => {
                 const id = button.getAttribute("data-trail-player-jump");
                 if (!id) return;
-                state.activeTrail = {
-                    ...activeTrail,
-                    index: Math.max(0, activeTrail.nodes.indexOf(id) + 1)
-                };
+                state.activeTrail = jumpViewerPlaybackSession({
+                    activeTrail,
+                    trailBranchPrompt: null
+                }, id, {
+                    playback: isTrailPlaybackActive(state),
+                    normalizeId: (value) => String(value || "").trim()
+                }).activeTrail;
                 travelToNode(id, state, true);
             });
         });
@@ -3214,28 +3174,26 @@ import {
             if (currentIndex <= 0) return;
             const id = activeTrail.nodes[currentIndex - 1];
             if (!id) return;
-            state.activeTrail = {
-                ...activeTrail,
-                playback: false,
-                index: currentIndex
-            };
+            state.activeTrail = jumpViewerPlaybackSession({
+                activeTrail,
+                trailBranchPrompt: null
+            }, id, {
+                playback: isTrailPlaybackActive(state),
+                normalizeId: (value) => String(value || "").trim()
+            }).activeTrail;
             travelToNode(id, state, true);
         });
 
         playerEl.querySelector("[data-trail-player-next]")?.addEventListener("click", () => {
-            const id = activeTrail.nodes[currentIndex + 1];
-            if (!id) return;
-            state.activeTrail = {
-                ...activeTrail,
-                playback: false,
-                index: currentIndex + 2
-            };
-            travelToNode(id, state, true);
+            const id = pickNextTrailNode(state);
+            if (id) travelToNode(id, state, true);
         });
 
         playerEl.querySelector("[data-trail-player-toggle]")?.addEventListener("click", () => {
             if (!state.activeTrail) return;
-            state.activeTrail.playback = !state.activeTrail.playback;
+            state.activeTrail = toggleViewerTrailPlaybackSession({
+                activeTrail: state.activeTrail
+            }).activeTrail;
             if (state.activeTrail.playback) {
                 const narrated = narrateNode(state.allNodes.find((node) => node.id === state.focusId), state);
                 restartTourRing();
@@ -3254,6 +3212,7 @@ import {
 
         playerEl.querySelector("[data-trail-player-close]")?.addEventListener("click", () => {
             stopTrailPlayback(state);
+            updateUrl(state.focusId, true, state);
             renderActiveTrailPlayer(state);
         });
     }
@@ -3346,7 +3305,9 @@ import {
         const text = [title, summary, readableContent].filter(Boolean).join(". ");
 
         if (!text) return false;
+        invalidatePlaybackCycle();
         stopNarration();
+        const cycleId = _playbackCycle;
 
         const rate = clampNumber(state.displaySettings.ttsRate, 0.65, 1.35, DISPLAY_DEFAULTS.ttsRate);
         startTourPanelScroll(estimateNarrationDurationMs(text, rate) + 1800, { delayMs: 900 });
@@ -3363,13 +3324,18 @@ import {
         utterance.pitch = clampNumber(state.displaySettings.ttsPitch, 0.75, 1.35, DISPLAY_DEFAULTS.ttsPitch);
         utterance.volume = 0.88;
         utterance.onend = () => {
+            if (cycleId !== _playbackCycle) return;
             if (!isAutoPlaybackActive(state)) return;
-            window.setTimeout(() => {
+            clearNarrationAdvanceTimer();
+            _narrationAdvanceTimer = window.setTimeout(() => {
+                _narrationAdvanceTimer = null;
+                if (cycleId !== _playbackCycle) return;
                 if (!isAutoPlaybackActive(state)) return;
                 advanceAutoPlayback(state);
             }, NARRATION_AFTER_END_PAUSE_MS);
         };
         utterance.onerror = () => {
+            if (cycleId !== _playbackCycle) return;
             if (isAutoPlaybackActive(state)) scheduleTourAdvance(state, true);
         };
         window.speechSynthesis.speak(utterance);
@@ -3394,6 +3360,7 @@ import {
     }
 
     function stopNarration() {
+        clearNarrationAdvanceTimer();
         if ("speechSynthesis" in window) {
             window.speechSynthesis.cancel();
         }
@@ -3471,22 +3438,22 @@ import {
             {
                 selector: ".xana-controls-strip",
                 title: "Controls",
-                body: "- zooms out, â–¡ fits the graph, and + zooms in. The rest of this bar opens filters, path tracing, tours, settings, and tools."
+                body: "- zooms out, □ fits the graph, and + zooms in. The rest of this bar opens filters, path tracing, tours, settings, and tools."
             },
             {
                 selector: "[data-filter-toggle]",
                 title: "Filters",
-                body: "â‰¡ opens graph filters for node types, relationship types, media kinds, subtypes, and facets. Use it to isolate schemas, sources, implementations, evidence, or any other layer in the substrate."
+                body: "≡ opens graph filters for node types, relationship types, media kinds, subtypes, and facets. Use it to isolate schemas, sources, implementations, evidence, or any other layer in the substrate."
             },
             {
                 selector: "[data-path-open]",
                 title: "Paths",
-                body: "â¤´ compares two nodes. XanaNode traces connective paths and also writes a short story of the semantic route between them."
+                body: "⤴ compares two nodes. XanaNode traces connective paths and also writes a short story of the semantic route between them."
             },
             {
                 selector: "[data-tour-toggle]",
                 title: "Node Tour",
-                body: "â–¶ starts the guided node tour. It moves through connected nodes by narration or timed advance, depending on your settings."
+                body: "▶ starts the guided node tour. It moves through connected nodes by narration or timed advance, depending on your settings."
             },
             {
                 selector: "#xana-panel",
@@ -3501,12 +3468,12 @@ import {
             {
                 selector: "[data-settings-toggle]",
                 title: "Settings",
-                body: "âš™ opens display and narration settings: theme, density, text size, graph motion, tour behavior, and voice preferences."
+                body: "⚙ opens display and narration settings: theme, density, text size, graph motion, tour behavior, and voice preferences."
             },
             {
                 selector: "[data-tools-toggle]",
                 title: "Tools",
-                body: "â‹¯ opens authoring utilities such as review suggestions and schema audit. You can reopen this tour later from â‹¯, then Interface tour."
+                body: "⋯ opens authoring utilities such as review suggestions and schema audit. You can reopen this tour later from ⋯, then Interface tour."
             }
         ];
 
@@ -3614,14 +3581,61 @@ import {
         }
 
         return `
-            <div class="xana-node-image-link">
+            <button
+                type="button"
+                class="xana-node-image-link xana-node-image-lightbox-trigger"
+                data-lightbox-src="${escapeHtml(src)}"
+                data-lightbox-alt="${escapeHtml(node.image_alt || node.title || "")}"
+                title="Click to enlarge"
+                aria-label="Enlarge image"
+            >
                 <img
                     class="${imageClass} xana-node-image--panel"
                     src="${escapeHtml(src)}"
                     alt="${escapeHtml(node.image_alt || node.title || "")}"
                 >
-            </div>
+            </button>
         `;
+    }
+
+    let activeLightboxKeyHandler = null;
+
+    function closeImageLightbox() {
+        document.querySelectorAll(".xana-image-lightbox").forEach((el) => el.remove());
+        if (activeLightboxKeyHandler) {
+            document.removeEventListener("keydown", activeLightboxKeyHandler);
+            activeLightboxKeyHandler = null;
+        }
+    }
+
+    function openImageLightbox(src, alt) {
+        if (!src) return;
+        closeImageLightbox();
+
+        const overlay = document.createElement("div");
+        overlay.className = "xana-image-lightbox";
+        overlay.setAttribute("role", "dialog");
+        overlay.setAttribute("aria-modal", "true");
+        overlay.setAttribute("aria-label", alt || "Enlarged image");
+        overlay.innerHTML = `
+            <button type="button" class="xana-image-lightbox-close" aria-label="Close">&times;</button>
+            <img class="xana-image-lightbox-img" src="${escapeHtml(src)}" alt="${escapeHtml(alt || "")}">
+        `;
+
+        overlay.addEventListener("click", (event) => {
+            if (event.target === overlay || event.target.closest(".xana-image-lightbox-close")) {
+                closeImageLightbox();
+            }
+        });
+
+        activeLightboxKeyHandler = (event) => {
+            if (event.key === "Escape") {
+                closeImageLightbox();
+            }
+        };
+        document.addEventListener("keydown", activeLightboxKeyHandler);
+
+        document.body.appendChild(overlay);
     }
 
     function renderMediaProvenance(node) {
@@ -3653,32 +3667,78 @@ import {
         `;
     }
 
-    function renderSourceInfo(node) {
+    function renderSourceInfo(node, relatedEdges = [], allNodes = []) {
         const type = node.type;
         const isSource = type === "source" || type === "publication";
         const isMedia = type === "media";
-        if (!isSource && !isMedia) return "";
+        const isEventLike = type === "event" || Array.isArray(node.facets) && node.facets.includes("event");
+        const isCommunicationLike = type === "communication" || Array.isArray(node.facets) && node.facets.includes("communication");
+        if (!isSource && !isMedia && !isEventLike && !isCommunicationLike) return "";
 
         const rows = [];
+        const pushRow = (label, value) => {
+            if (!value && value !== 0) return;
+            rows.push(`<tr><th>${escapeHtml(label)}</th><td>${value}</td></tr>`);
+        };
+        const pushTextRow = (label, value) => {
+            if (value === undefined || value === null || value === "") return;
+            pushRow(label, escapeHtml(String(value)));
+        };
+        const pushUrlRow = (label, value) => {
+            if (!value) return;
+            pushRow(label, `<a href="${escapeHtml(value)}" target="_blank" rel="noopener noreferrer">${escapeHtml(value)}</a>`);
+        };
+        const pushListRow = (label, values) => {
+            const items = Array.isArray(values)
+                ? values.map((value) => String(value || "").trim()).filter(Boolean)
+                : [];
+            if (!items.length) return;
+            pushTextRow(label, items.join(", "));
+        };
+        const occurredAtEdge = relatedEdges.find((edge) => edge.source === node.id && edge.type === "occurred_at");
+        const occurredAtPlace = occurredAtEdge
+            ? allNodes.find((candidate) => candidate.id === occurredAtEdge.target)
+            : null;
 
         if (isSource) {
-            if (node.author) rows.push(`<tr><th>Author</th><td>${escapeHtml(node.author)}</td></tr>`);
-            if (node.year) rows.push(`<tr><th>Year</th><td>${escapeHtml(String(node.year))}</td></tr>`);
+            pushTextRow("Author", node.author);
+            pushTextRow("Publisher", node.publisher);
+            pushTextRow("Year", node.year);
         }
         if (isMedia) {
-            if (node.creator) rows.push(`<tr><th>Creator</th><td>${escapeHtml(node.creator)}</td></tr>`);
-            if (node.created_date) rows.push(`<tr><th>Date</th><td>${escapeHtml(node.created_date)}</td></tr>`);
-            if (node.source_name) rows.push(`<tr><th>Source</th><td>${escapeHtml(node.source_name)}</td></tr>`);
+            pushTextRow("Creator", node.creator);
+            pushTextRow("Date", node.created_date);
+            pushTextRow("Source", node.source_name);
+            pushTextRow("MIME type", node.mime_type);
+        }
+        if (isEventLike || isSource || isCommunicationLike) {
+            pushTextRow("Date", node.date);
+            pushTextRow("Start", node.start_date);
+            pushTextRow("End", node.end_date);
+            pushTextRow("Place", node.place || occurredAtPlace?.title || "");
+        }
+        if (isCommunicationLike) {
+            pushTextRow("Model", node.communication_model);
+            pushTextRow("Pattern", node.communication_pattern);
+            pushTextRow("Medium", node.medium);
+            pushListRow("Participants", node.participants);
+            pushListRow("Audience", node.audience);
+        }
+        if (isSource || isEventLike || isCommunicationLike) {
+            pushListRow("People", node.people);
+            pushListRow("Organizations", node.organizations);
+            pushListRow("Sources", node.sources);
         }
         if (node.source_url) {
-            rows.push(`<tr><th>URL</th><td><a href="${escapeHtml(node.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(node.source_url)}</a></td></tr>`);
+            pushUrlRow("URL", node.source_url);
         }
-        if (node.rights_status) rows.push(`<tr><th>Rights</th><td>${escapeHtml(node.rights_status)}</td></tr>`);
+        pushUrlRow("Archive", node.archive_url);
+        pushTextRow("Rights", node.rights_status);
         if (node.license) {
             const cell = node.license_url
                 ? `<a href="${escapeHtml(node.license_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(node.license)}</a>`
                 : escapeHtml(node.license);
-            rows.push(`<tr><th>License</th><td>${cell}</td></tr>`);
+            pushRow("License", cell);
         }
 
         if (!rows.length) return "";
@@ -3690,7 +3750,7 @@ import {
         if (!node.source_url) return "";
         const label = node.source_platform_label || "Open source";
         const platform = node.source_platform || "web";
-        const glyph = sourcePlatformFor(node.source_url)?.glyph || "â†—";
+        const glyph = sourcePlatformFor(node.source_url)?.glyph || "↗";
 
         return `
             <div class="xana-source-actions">
@@ -3737,7 +3797,7 @@ import {
         if (!node.type) {
             violations.push({ code: "missing_type", message: "Missing type field." });
         } else if (!VALID_NODE_TYPES.has(node.type)) {
-            violations.push({ code: "invalid_type", message: `Invalid type "${node.type}". Not in schema (v0.2.0).` });
+            violations.push({ code: "invalid_type", message: `Invalid type "${node.type}". Not in the loaded node-type registry.` });
         }
 
         if (!node.title) {
@@ -3804,9 +3864,9 @@ import {
             missing_importance: "Missing importance",
             missing_summary: "Missing summary",
             naked_image: "Naked image (no media node)",
-            media_missing_file: "Media â€” missing file",
-            media_missing_alt: "Media â€” missing alt text",
-            media_missing_rights: "Media â€” missing rights_status",
+            media_missing_file: "Media — missing file",
+            media_missing_alt: "Media — missing alt text",
+            media_missing_rights: "Media — missing rights_status",
             invalid_rel_type: "Invalid relationship type",
             dangling_ref: "Dangling reference (target not found)"
         };
@@ -3830,11 +3890,10 @@ import {
     }
 
     function openPathExplorer(state) {
-        state.pathExplorer.active = true;
-        state.pathExplorer.sourceQuery = state.focusId || state.pathExplorer.sourceQuery || "";
-        state.pathExplorer.targetQuery = state.previousFocusId || state.pathExplorer.targetQuery || "";
-        state.pathExplorer.results = [];
-        state.pathExplorer.summary = "";
+        state.pathExplorer = openViewerPathExplorer(state.pathExplorer, state.focusId || "", { preferSource: true });
+        if (!state.pathExplorer.targetQuery && state.previousFocusId) {
+            state.pathExplorer = updateViewerPathField(state.pathExplorer, "targetQuery", state.previousFocusId);
+        }
         state.auditMode = false;
         state.auditResults = [];
         graphEl.querySelector("[data-path-open]")?.classList.add("active");
@@ -3843,9 +3902,7 @@ import {
     }
 
     function closePathExplorer(state) {
-        state.pathExplorer.active = false;
-        state.pathExplorer.results = [];
-        state.pathExplorer.summary = "";
+        state.pathExplorer = closeViewerPathExplorer(state.pathExplorer);
 
         const stageEl = document.getElementById("xana-stage");
         const pathStageEl = document.getElementById("xana-path-stage");
@@ -3853,7 +3910,9 @@ import {
             pathStageEl.hidden = true;
             pathStageEl.innerHTML = "";
         }
-        if (stageEl) stageEl.hidden = false;
+        if (stageEl) stageEl.hidden = state.displaySettings.viewerMode === "tree";
+        const treeStage = graphEl.querySelector('#xana-tree-stage');
+        if (treeStage) treeStage.hidden = state.displaySettings.viewerMode !== "tree";
         graphEl.querySelector("[data-path-open]")?.classList.remove("active");
         graphEl.querySelector("[data-path-open]")?.setAttribute("aria-expanded", "false");
 
@@ -3900,6 +3959,8 @@ import {
         }
 
         if (stageEl) stageEl.hidden = true;
+        const treeStage = graphEl.querySelector('#xana-tree-stage');
+        if (treeStage) treeStage.hidden = true;
         pathStageEl.hidden = false;
 
         const optionsHtml = buildPathOptions(state.allNodes);
@@ -3966,11 +4027,11 @@ import {
         const targetInput = pathStageEl.querySelector("[data-path-target]");
 
         sourceInput?.addEventListener("input", () => {
-            pathState.sourceQuery = sourceInput.value;
+            state.pathExplorer = updateViewerPathField(state.pathExplorer, "sourceQuery", sourceInput.value);
         });
 
         targetInput?.addEventListener("input", () => {
-            pathState.targetQuery = targetInput.value;
+            state.pathExplorer = updateViewerPathField(state.pathExplorer, "targetQuery", targetInput.value);
         });
 
         pathStageEl.querySelector("[data-path-form]")?.addEventListener("submit", (event) => {
@@ -3981,10 +4042,13 @@ import {
             const reverseToggle = pathStageEl.querySelector("[data-path-allow-reverse]");
             const maxDepthInput = pathStageEl.querySelector("[data-path-max-depth]");
 
-            pathState.sourceQuery = sourceValue;
-            pathState.targetQuery = targetValue;
-            pathState.allowReverse = Boolean(reverseToggle?.checked);
-            pathState.maxDepth = clampNumber(maxDepthInput?.value, 1, PATH_MAX_HOPS, 6);
+            state.pathExplorer = updateViewerPathField(state.pathExplorer, "sourceQuery", sourceValue);
+            state.pathExplorer = updateViewerPathField(state.pathExplorer, "targetQuery", targetValue);
+            state.pathExplorer = setViewerPathAllowReverse(state.pathExplorer, Boolean(reverseToggle?.checked));
+            state.pathExplorer = setViewerPathMaxDepth(state.pathExplorer, maxDepthInput?.value, {
+                maxDepth: PATH_MAX_HOPS,
+                fallbackDepth: 6
+            });
 
             runPathExplorer(state);
         });
@@ -3997,69 +4061,37 @@ import {
             button.addEventListener("click", () => {
                 const slot = button.getAttribute("data-path-use-focus");
                 if (slot === "source") {
-                    pathState.sourceQuery = state.focusId || "";
-                    if (sourceInput) sourceInput.value = pathState.sourceQuery;
+                    state.pathExplorer = setViewerPathEndpointFromFocus(state.pathExplorer, "source", state.focusId || "");
+                    if (sourceInput) sourceInput.value = state.pathExplorer.sourceQuery;
                 }
                 if (slot === "target") {
-                    pathState.targetQuery = state.focusId || "";
-                    if (targetInput) targetInput.value = pathState.targetQuery;
+                    state.pathExplorer = setViewerPathEndpointFromFocus(state.pathExplorer, "target", state.focusId || "");
+                    if (targetInput) targetInput.value = state.pathExplorer.targetQuery;
                 }
             });
         });
 
         pathStageEl.querySelector("[data-path-swap]")?.addEventListener("click", () => {
-            const nextSource = pathState.targetQuery;
-            const nextTarget = pathState.sourceQuery;
-            pathState.sourceQuery = nextSource;
-            pathState.targetQuery = nextTarget;
-            if (sourceInput) sourceInput.value = nextSource;
-            if (targetInput) targetInput.value = nextTarget;
+            state.pathExplorer = swapViewerPathEndpoints(state.pathExplorer);
+            if (sourceInput) sourceInput.value = state.pathExplorer.sourceQuery;
+            if (targetInput) targetInput.value = state.pathExplorer.targetQuery;
         });
 
         pathStageEl.querySelector("[data-path-allow-reverse]")?.addEventListener("change", (event) => {
-            pathState.allowReverse = Boolean(event.target.checked);
+            state.pathExplorer = setViewerPathAllowReverse(state.pathExplorer, Boolean(event.target.checked));
         });
 
         pathStageEl.querySelector("[data-path-max-depth]")?.addEventListener("input", (event) => {
-            pathState.maxDepth = clampNumber(event.target.value, 1, PATH_MAX_HOPS, 6);
+            state.pathExplorer = setViewerPathMaxDepth(state.pathExplorer, event.target.value, {
+                maxDepth: PATH_MAX_HOPS,
+                fallbackDepth: 6
+            });
         });
     }
 
     function runPathExplorer(state) {
-        const pathState = state.pathExplorer;
-        const sourceNode = resolveNodeSelection(pathState.sourceQuery, state.allNodes);
-        const targetNode = resolveNodeSelection(pathState.targetQuery, state.allNodes);
-
-        if (!sourceNode || !targetNode) {
-            pathState.results = [];
-            pathState.summary = "Choose valid source and target nodes.";
-            renderPathExplorer(state);
-            return;
-        }
-
-        if (sourceNode.id === targetNode.id) {
-            pathState.results = [];
-            pathState.summary = "Source and target are the same node.";
-            renderPathExplorer(state);
-            return;
-        }
-
-        const paths = findConnectivePaths(state.allEdges, sourceNode.id, targetNode.id, {
-            allowReverse: pathState.allowReverse,
-            maxDepth: pathState.maxDepth,
-            maxPaths: pathState.maxPaths
-        });
-
-        pathState.results = paths;
-
-        if (!paths.length) {
-            pathState.summary = `No connective path found within ${pathState.maxDepth} hops.`;
-        } else if (paths.length >= pathState.maxPaths) {
-            pathState.summary = `Showing the top ${pathState.maxPaths} scored paths within ${pathState.maxDepth} hops.`;
-        } else {
-            pathState.summary = `${paths.length} connective path${paths.length === 1 ? "" : "s"} found within ${pathState.maxDepth} hops.`;
-        }
-
+        const queryResult = executeViewerPathQuery(state.pathExplorer, state.allNodes, state.allEdges);
+        state.pathExplorer = queryResult.pathState;
         renderPathExplorer(state);
     }
 
@@ -4155,7 +4187,9 @@ import {
         if (!state.auditResults.length) {
             state.auditMode = false;
 
-            if (stageEl) stageEl.hidden = false;
+            if (stageEl) stageEl.hidden = state.displaySettings.viewerMode === "tree";
+        const treeStage = graphEl.querySelector('#xana-tree-stage');
+        if (treeStage) treeStage.hidden = state.displaySettings.viewerMode !== "tree";
             auditStageEl.hidden = true;
             auditStageEl.innerHTML = "";
             if (pathStageEl) {
@@ -4168,12 +4202,12 @@ import {
                 // Show pass/fail icon if we just ran the audit (auditPassed is set),
                 // otherwise restore the default warning icon.
                 if (state.auditPassed === true) {
-                    auditRunBtn.textContent = "Schema audit passed";
+                    auditRunBtn.textContent = "Published data check passed";
                     auditRunBtn.classList.add("audit-pass");
                     auditRunBtn.title = "Audit passed \u2014 no violations";
                 } else {
-                    auditRunBtn.textContent = "Run schema audit";
-                    auditRunBtn.title = "Run schema audit";
+                    auditRunBtn.textContent = "Check published data";
+                    auditRunBtn.title = "Check published data";
                 }
             }
             if (auditClearBtn) auditClearBtn.hidden = true;
@@ -4190,6 +4224,8 @@ import {
         state.auditMode = true;
 
         if (stageEl) stageEl.hidden = true;
+        const treeStage = graphEl.querySelector('#xana-tree-stage');
+        if (treeStage) treeStage.hidden = true;
         auditStageEl.hidden = false;
         if (pathStageEl) {
             pathStageEl.hidden = true;
@@ -4202,14 +4238,14 @@ import {
         if (auditRunBtn) {
             auditRunBtn.classList.remove("audit-pass");
             auditRunBtn.classList.add("audit-active", "audit-fail");
-            auditRunBtn.textContent = "Schema audit issues";
+            auditRunBtn.textContent = "Published data issues";
             auditRunBtn.title = `Audit: ${total} node${total === 1 ? "" : "s"} \u00B7 ${violationCount} issue${violationCount === 1 ? "" : "s"}`;
         }
 
         if (auditClearBtn) auditClearBtn.hidden = false;
 
         if (metaEl) {
-            metaEl.textContent = `${total} node${total === 1 ? "" : "s"} Â· ${violationCount} issue${violationCount === 1 ? "" : "s"}`;
+            metaEl.textContent = `${total} node${total === 1 ? "" : "s"} · ${violationCount} issue${violationCount === 1 ? "" : "s"}`;
             metaEl.hidden = false;
         }
 
@@ -4229,7 +4265,7 @@ import {
                 <div class="xana-audit-page-header">
                     <div class="xana-audit-header-row">
                         <div>
-                            <h2 class="xana-audit-title">Schema Audit</h2>
+                            <h2 class="xana-audit-title">Published Data Check</h2><p>Checks the published viewer records and their media metadata. This is not full substrate schema validation.</p>
                             <p class="xana-audit-summary">${total} node${total === 1 ? "" : "s"} with violations &middot; ${violationCount} total issue${violationCount === 1 ? "" : "s"}</p>
                         </div>
                         <button type="button" class="xana-audit-dismiss" data-audit-dismiss>&#8592; Back to graph</button>
@@ -4265,7 +4301,9 @@ import {
                 state.auditMode = false;
                 state.auditResults = [];
 
-                if (stageEl) stageEl.hidden = false;
+                if (stageEl) stageEl.hidden = state.displaySettings.viewerMode === "tree";
+        const treeStage = graphEl.querySelector('#xana-tree-stage');
+        if (treeStage) treeStage.hidden = state.displaySettings.viewerMode !== "tree";
                 if (auditStageEl) {
                     auditStageEl.hidden = true;
                     auditStageEl.innerHTML = "";
@@ -4273,8 +4311,8 @@ import {
 
                 if (auditRunBtn) {
                     auditRunBtn.classList.remove("audit-active", "audit-pass", "audit-fail");
-                    auditRunBtn.textContent = "Run schema audit";
-                    auditRunBtn.title = "Run schema audit";
+                    auditRunBtn.textContent = "Check published data";
+                    auditRunBtn.title = "Check published data";
                 }
                 if (auditClearBtn) auditClearBtn.hidden = true;
                 if (metaEl) { metaEl.textContent = ""; metaEl.hidden = true; }
@@ -4287,7 +4325,9 @@ import {
             state.auditMode = false;
             state.auditResults = [];
 
-            if (stageEl) stageEl.hidden = false;
+            if (stageEl) stageEl.hidden = state.displaySettings.viewerMode === "tree";
+        const treeStage = graphEl.querySelector('#xana-tree-stage');
+        if (treeStage) treeStage.hidden = state.displaySettings.viewerMode !== "tree";
             if (auditStageEl) {
                 auditStageEl.hidden = true;
                 auditStageEl.innerHTML = "";
@@ -4295,8 +4335,8 @@ import {
 
             if (auditRunBtn) {
                 auditRunBtn.classList.remove("audit-active", "audit-pass", "audit-fail");
-                auditRunBtn.textContent = "Run schema audit";
-                auditRunBtn.title = "Run schema audit";
+                auditRunBtn.textContent = "Check published data";
+                auditRunBtn.title = "Check published data";
             }
             if (auditClearBtn) auditClearBtn.hidden = true;
             if (metaEl) { metaEl.textContent = ""; metaEl.hidden = true; }
@@ -4383,9 +4423,27 @@ import {
             link.addEventListener("click", (event) => {
                 event.preventDefault();
 
-                const id = link.getAttribute("data-node-jump");
+                const ref = link.getAttribute("data-node-jump");
+                const matches = state.allNodes.filter(node => node.id === ref || node.local_id === ref);
+                const id = state.nodeIds.has(ref) ? ref : matches.length === 1 ? matches[0].id : null;
+                if (!id) return;
+                state.pendingFragmentHighlight = fragmentHighlightFromHref(id, link.href || "", state);
+                const url = new URL(window.location.href);
+                url.hash = state.pendingFragmentHighlight ? `fragment/${state.pendingFragmentHighlight.fragmentId}` : "";
+                window.history.replaceState({}, "", url);
                 closeTransientUi(state, { clearSearch: true });
-                travelToNode(id, state, true);
+                if (id === state.focusId) highlightPendingFragment(state);
+                else travelToNode(id, state, true);
+            });
+        });
+
+        panelEl.querySelectorAll("[data-lightbox-src]").forEach((trigger) => {
+            trigger.addEventListener("click", (event) => {
+                event.preventDefault();
+                openImageLightbox(
+                    trigger.getAttribute("data-lightbox-src"),
+                    trigger.getAttribute("data-lightbox-alt")
+                );
             });
         });
 
@@ -4418,18 +4476,20 @@ import {
     }
 
     function trackNodeView(node) {
-        if (!node || typeof window.gtag !== "function") return;
+        if (!node) return;
+
+        const title = `${node.title || node.id} · XanaNode`;
+        document.title = title;
+
         if (node.id === lastTrackedNodeId) return;
+        if (typeof window.gtag !== "function") return;
 
         flushNodeTiming();
 
         lastTrackedNodeId = node.id;
         activeNode = node;
         activeNodeStartedAt = Date.now();
-
-        const title = `${node.title || node.id} Â· XanaNode`;
         const pagePath = `${window.location.pathname}${window.location.search}` || "/";
-        document.title = title;
 
         window.gtag("event", "page_view", {
             page_title: title,
@@ -4541,13 +4601,48 @@ import {
         }
     }
 
-    function updateUrl(nodeId, replace) {
+    function restoreTrailFromUrl(state) {
+        const params = new URL(window.location.href).searchParams;
+        const trailNode = state.allNodes.find(node => node.id === params.get("trail") || node.local_id === params.get("trail"));
+        state.activeTrail = null;
+        if (!trailNode) return;
+        const session = startViewerPlaybackSessionForNode(trailNode, state.allNodes, {
+            focusId: state.focusId, nodeIds: state.nodeIds, playback: false,
+            normalizeId: value => String(value || "").trim(),
+            trailOptions: { nodeIds: state.nodeIds, allEdges: state.allEdgesRaw, playback: false,
+                normalizeId: value => String(value || "").trim() }
+        });
+        state.activeTrail = session?.activeTrail || null;
+        // Reload never starts audio or timers without a user gesture.
+        if (state.activeTrail) {
+            try {
+                const choices = JSON.parse(params.get("branches") || "{}");
+                if (choices && typeof choices === "object" && !Array.isArray(choices)) {
+                    for (const [after, label] of Object.entries(choices)) {
+                        const branch = state.activeTrail.branches?.find(item => item.after === after);
+                        const choice = branch?.choices?.find(item => item.label === label);
+                        if (choice) state.activeTrail = applyViewerPlaybackBranchChoice({ activeTrail: state.activeTrail, trailBranchPrompt: branch }, choice).activeTrail;
+                    }
+                }
+            } catch { /* Invalid optional URL state is ignored. */ }
+        }
+    }
+
+    function updateUrl(nodeId, replace, state) {
         if (!nodeId) return;
 
         const node = window.__xanaAllNodes?.find((candidate) => candidate.id === nodeId);
         const url = new URL(window.location.href);
         url.pathname = nodeHref(node || { id: nodeId, type: "node" }, { allNodes: window.__xanaAllNodes || [] });
-        url.search = "";
+        url.searchParams.delete("node");
+        url.searchParams.delete("ref");
+        if (state?.activeTrail?.trailId) {
+            url.searchParams.set("trail", state.activeTrail.trailId);
+            url.searchParams.set("branches", JSON.stringify(state.activeTrail.branchChoices || {}));
+        } else {
+            url.searchParams.delete("trail");
+            url.searchParams.delete("branches");
+        }
 
         if (replace) {
             window.history.replaceState({ node: nodeId }, "", url);
@@ -4675,23 +4770,12 @@ import {
         const rawType = String(type || "").trim();
         const canonicalType = RELATIONSHIP_TYPE_ALIASES[rawType] || rawType;
 
-        if (VALID_RELATIONSHIP_TYPES.has(canonicalType)) {
-            return canonicalType;
-        }
-
-        return "related_to";
+        return canonicalType || "related_to";
     }
 
     function normalizeRelationshipEdge(edge) {
         const normalizedType = normalizeRelationshipType(edge?.type);
         const normalizedEdge = { ...edge, type: normalizedType };
-
-        if (normalizedType === "related_to" && edge?.type && edge.type !== "related_to") {
-            normalizedEdge.visibility = "background";
-
-            const weight = Number(edge.weight || 2);
-            normalizedEdge.weight = Number.isFinite(weight) ? Math.min(weight, 2) : 2;
-        }
 
         return normalizedEdge;
     }
@@ -4758,8 +4842,17 @@ import {
     }
 
     function loadDisplaySettings() {
+        // Replace the earlier preview defaults that hid deeper routes and labels.
+        if (loadSetting("xananode.graphReadabilityVersion", 0) < 1) {
+            if (loadSetting(STORAGE_KEYS.edgeScope, "focus") === "focus") saveSetting(STORAGE_KEYS.edgeScope, "paths");
+            if (loadSetting(STORAGE_KEYS.edgeLabels, "none") === "none") saveSetting(STORAGE_KEYS.edgeLabels, "nearby");
+            saveSetting("xananode.graphReadabilityVersion", 1);
+        }
         const tourMode = loadSetting(STORAGE_KEYS.tourMode, DISPLAY_DEFAULTS.tourMode);
         return {
+            viewerMode: loadSetting(STORAGE_KEYS.viewerMode, DISPLAY_DEFAULTS.viewerMode),
+            edgeScope: loadSetting(STORAGE_KEYS.edgeScope, DISPLAY_DEFAULTS.edgeScope),
+            edgeLabels: loadSetting(STORAGE_KEYS.edgeLabels, DISPLAY_DEFAULTS.edgeLabels),
             colorTheme: loadSetting(STORAGE_KEYS.colorTheme, DISPLAY_DEFAULTS.colorTheme),
             uiDensity: loadSetting(STORAGE_KEYS.uiDensity, DISPLAY_DEFAULTS.uiDensity),
             readerFontScale: clampNumber(loadSetting(STORAGE_KEYS.readerFontScale, DISPLAY_DEFAULTS.readerFontScale), 85, 150, DISPLAY_DEFAULTS.readerFontScale),
@@ -4844,7 +4937,7 @@ import {
             pathStage.hidden = true;
             pathStage.innerHTML = "";
         }
-        if (stage && !state.auditMode) stage.hidden = false;
+        if (stage && !state.auditMode) stage.hidden = state.displaySettings.viewerMode === "tree";
     }
 
     function startSearchVerbRotation() {
@@ -4914,6 +5007,14 @@ import {
                         inverse_color: entry.inverse_color || entry.color || "#9ae6db",
                         line_style: entry.line_style || "solid",
                         inverse_line_style: entry.inverse_line_style || entry.line_style || "dashed"
+                    });
+                }
+                if (entry?.inverse) {
+                    map.set(entry.inverse, {
+                        color: entry.inverse_color || entry.color || "#9ae6db",
+                        inverse_color: entry.color || entry.inverse_color || "#55d6be",
+                        line_style: entry.inverse_line_style || entry.line_style || "dashed",
+                        inverse_line_style: entry.line_style || entry.inverse_line_style || "solid"
                     });
                 }
             });
@@ -5343,7 +5444,7 @@ import {
                     "text-max-width": 218
                 })
             },
-            // Compound overrides â€” claim dimensions per distance (placed after distance rules so they win)
+            // Compound overrides — claim dimensions per distance (placed after distance rules so they win)
             {
                 selector: ".focused-node.claim",
                 style: { width: 260, height: 110, "text-max-width": 300, "font-size": 16 }

@@ -1,9 +1,9 @@
-{{ $id := cond (reflect.IsMap .) .id . }}
-{{ $found := false }}
-{{ range site.RegularPages }}
-  {{ $nodeID := .Params.node_id | default .File.ContentBaseName }}
-  {{ if or (eq .File.ContentBaseName $id) (eq $nodeID $id) }}
-    {{ $found = . }}
-  {{ end }}
-{{ end }}
-{{ return $found }}
+{{- $id := cond (reflect.IsMap .) .id . -}}
+{{- $exact := false -}}{{- $matches := slice -}}
+{{- range site.RegularPages -}}
+  {{- if eq (.Params.protocol_id | default "") $id }}{{ $exact = . }}{{ end -}}
+  {{- $nodeID := .Params.node_id | default .File.ContentBaseName -}}
+  {{- if or (eq .File.ContentBaseName $id) (eq $nodeID $id) }}{{ $matches = $matches | append . }}{{ end -}}
+{{- end -}}
+{{- if not $exact }}{{ if eq (len $matches) 1 }}{{ $exact = index $matches 0 }}{{ end }}{{ end -}}
+{{- return $exact -}}

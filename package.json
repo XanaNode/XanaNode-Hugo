@@ -10,10 +10,12 @@
     "prepare": "npm run sync:viewer-runtime && node tools/prepare-xananode.mjs exampleSite",
     "validate": "npm run sync:viewer-runtime && node tools/prepare-xananode.mjs exampleSite",
     "example:dev": "npm run prepare && hugo server --source exampleSite --themesDir ../..",
-    "example:build": "npm run prepare && hugo --source exampleSite --themesDir ../.. --gc --cleanDestinationDir --minify",
+    "example:build": "npm run prepare && hugo --source exampleSite --themesDir ../.. --gc --cleanDestinationDir && npm run audit:public",
     "core:init": "git submodule update --init --recursive vendor/xananode-core",
     "core:update": "git submodule update --init --remote --merge --recursive vendor/xananode-core",
-    "core:status": "git submodule status --recursive vendor/xananode-core"
+    "core:status": "git submodule status --recursive vendor/xananode-core",
+    "test:projection": "node tools/tests/projection-regression.mjs",
+    "audit:public": "node tools/tests/verify-public-build.mjs exampleSite/public"
   },
   "dependencies": {
     "@xananode/core": "file:./vendor/xananode-core"

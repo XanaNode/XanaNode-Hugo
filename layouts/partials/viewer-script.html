@@ -1,0 +1,9 @@
+{{- /*
+  Bundles the viewer module graph (xananode.js + its relative imports) into a
+  single fingerprinted file via esbuild. The content hash in the URL busts the
+  browser cache automatically whenever any viewer module changes, so engine
+  fixes always reach the browser without a manual hard-refresh.
+*/ -}}
+{{- $opts := dict "target" "es2020" "format" "esm" "minify" hugo.IsProduction -}}
+{{- $viewer := resources.Get "js/xananode.js" | js.Build $opts | fingerprint "sha384" -}}
+<script type="module" src="{{ $viewer.RelPermalink }}" integrity="{{ $viewer.Data.Integrity }}"></script>

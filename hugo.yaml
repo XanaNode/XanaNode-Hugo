@@ -23,6 +23,7 @@ params:
     plausibleSrc: "https://plausible.io/js/script.js"
   xananode:
     namespace: "xananode.example"
+    authoring_mode: "substrate-first"
     links:
       - label: "Protocol"
         node: "xananode-protocol-repo"

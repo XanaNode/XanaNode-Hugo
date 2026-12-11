@@ -253,16 +253,17 @@ body.is-resizing {
 }
 
 #xana-graph {
-  --xana-controls-height: 64px;
+  --xana-graph-backdrop:
+    radial-gradient(circle at 18% 22%, rgba(85, 214, 190, 0.14), transparent 30%),
+    radial-gradient(circle at 82% 78%, rgba(251, 133, 0, 0.12), transparent 28%),
+    linear-gradient(180deg, rgba(5, 7, 10, 0.96), rgba(5, 7, 10, 0.88));
   min-width: 0;
   height: 100%;
   width: 100%;
   overflow: hidden;
   position: relative;
-  background:
-    radial-gradient(circle at 35% 30%, var(--xana-accent-soft), transparent 30%),
-    radial-gradient(circle at 75% 70%, rgba(255, 209, 102, 0.1), transparent 25%),
-    var(--xana-bg);
+  background: var(--xana-graph-backdrop);
+  isolation: isolate;
 }
 
 #xana-stage {
@@ -270,190 +271,12 @@ body.is-resizing {
   left: 0;
   right: 0;
   top: 0;
-  bottom: var(--xana-controls-height);
+  bottom: 0;
   height: auto;
   width: 100%;
   z-index: 1;
-}
-
-.xana-graph-svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  user-select: none;
-  touch-action: none;
-}
-
-.graph-surface {
-  fill: transparent;
-}
-
-.graph-layer {
-  will-change: transform;
-}
-
-.graph-travel-layer {
-  pointer-events: none;
-}
-
-.graph-edge path {
-  fill: none;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.graph-edge polygon {
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.graph-edge-label {
-  fill: #e2e8f0;
-  font-family: 'IBM Plex Sans', 'Segoe UI', sans-serif;
-  font-size: 12px;
-  font-weight: 700;
-  text-anchor: middle;
-  paint-order: stroke;
-  stroke: rgba(5, 7, 10, 0.92);
-  stroke-width: 4.5px;
-}
-
-.graph-node {
-  cursor: pointer;
-}
-
-.graph-node.dragging {
-  cursor: grabbing;
-}
-
-.graph-node.dragging circle {
-  filter: drop-shadow(0 0 18px rgba(85, 214, 190, 0.45));
-}
-
-.graph-node circle {
-  vector-effect: non-scaling-stroke;
-}
-
-.graph-node text {
-  font-family: 'IBM Plex Sans', 'Segoe UI', sans-serif;
-  font-size: 14.5px;
-  font-weight: 800;
-  text-anchor: middle;
-  paint-order: stroke;
-  stroke: rgba(5, 7, 10, 0.9);
-  stroke-width: 2.6px;
-  pointer-events: none;
-}
-
-.graph-node-title-chip rect {
-  fill: rgba(5, 10, 18, 0.94);
-  stroke: rgba(148, 163, 184, 0.48);
-  stroke-width: 1.4;
-  vector-effect: non-scaling-stroke;
-}
-
-.graph-node-title {
-  font-size: 13px;
-  font-weight: 850;
-  fill: #f8fafc;
-  paint-order: stroke;
-  stroke: rgba(0, 0, 0, 0.82);
-  stroke-width: 2.2px;
-}
-
-.graph-node-icon {
-  font-size: 18px;
-  font-weight: 900;
-  paint-order: stroke;
-  stroke: rgba(255, 255, 255, 0.18);
-  stroke-width: 1.2px;
-  pointer-events: none;
-}
-
-.graph-node.selected .graph-node-icon {
-  font-size: 22px;
-}
-
-.graph-node-media {
-  pointer-events: none;
-  opacity: 0.96;
-}
-
-.graph-node-type-media {
-  pointer-events: none;
-  opacity: 0.96;
-}
-
-.graph-type-badge rect {
-  fill: rgba(2, 8, 13, 0.7);
-  stroke: rgba(85, 214, 190, 0.42);
-  stroke-width: 1.1;
-  vector-effect: non-scaling-stroke;
-}
-
-.graph-type {
-  fill: rgba(159, 247, 232, 0.86);
-  paint-order: stroke;
-  stroke: rgba(0, 0, 0, 0.68);
-  stroke-width: 1.4px;
-  font-size: 8.5px;
-}
-
-.graph-node .graph-type {
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  stroke-width: 1.8px;
-}
-
-.graph-node.selected text {
-  font-size: 14px;
-}
-
-.graph-node.selected .graph-node-title {
-  font-size: 14.5px;
-}
-
-.graph-node.distance-1 .graph-node-title {
-  font-size: 13px;
-}
-
-.graph-node.distance-2 .graph-node-title,
-.graph-node.distance-3 .graph-node-title,
-.graph-node.distance-4 .graph-node-title {
-  font-size: 12px;
-}
-
-.graph-node.distance-3 .graph-type-badge,
-.graph-node.distance-4 .graph-type-badge {
-  display: none;
-}
-
-.graph-node.selected circle {
-  filter: drop-shadow(0 0 16px rgba(85, 214, 190, 0.35));
-}
-
-.xana-graph-svg.is-staged .graph-node,
-.xana-graph-svg.is-staged .graph-edge {
-  opacity: 0;
-  animation: graph-depth-reveal 520ms cubic-bezier(0.2, 0.85, 0.25, 1) forwards;
-  animation-delay: var(--reveal-delay, 0ms);
-}
-
-.xana-graph-svg.is-staged .graph-node.selected {
-  animation-duration: 280ms;
-}
-
-@keyframes graph-depth-reveal {
-  from {
-    opacity: 0;
-    filter: blur(2px);
-  }
-  to {
-    opacity: var(--graph-depth-opacity, 1);
-    filter: blur(0);
-  }
+  /* Keep the graph above, without covering the atmosphere beneath it. */
+  background: transparent;
 }
 
 .xana-graph-caption {
@@ -464,54 +287,6 @@ body.is-resizing {
   font-size: 12px;
   z-index: 2;
   pointer-events: none;
-}
-
-.graph-travel-rail {
-  stroke: rgba(85, 214, 190, 0.92);
-  stroke-width: 4;
-  stroke-linecap: round;
-  stroke-dasharray: 10 8;
-  filter: drop-shadow(0 0 10px rgba(85, 214, 190, 0.35));
-  opacity: 0;
-  animation: graph-travel-rail 620ms ease-out var(--travel-delay, 0ms) forwards;
-}
-
-.graph-travel-start {
-  fill: rgba(255, 255, 255, 0.95);
-  stroke: rgba(85, 214, 190, 0.95);
-  stroke-width: 2;
-}
-
-.graph-travel-step {
-  fill: rgba(85, 214, 190, 0.95);
-  stroke: rgba(255, 255, 255, 0.9);
-  stroke-width: 2;
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: graph-travel-step 360ms ease-out var(--travel-delay, 0ms) forwards;
-}
-
-@keyframes graph-travel-rail {
-  from {
-    stroke-dashoffset: 112;
-    opacity: 0;
-  }
-  to {
-    stroke-dashoffset: 0;
-    opacity: 0.96;
-  }
-}
-
-@keyframes graph-travel-step {
-  from {
-    transform: scale(0.58);
-    opacity: 0;
-  }
-  to {
-    transform: scale(1);
-    opacity: 0.96;
-  }
 }
 
 .xana-graph-atmosphere {
@@ -1931,6 +1706,64 @@ a.xana-type-badge-link:focus-visible {
   display: block;
 }
 
+.xana-node-image-lightbox-trigger {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.xana-image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4vmin;
+  background: rgba(5, 7, 10, 0.86);
+  backdrop-filter: blur(4px);
+  cursor: zoom-out;
+  animation: xana-lightbox-fade 0.12s ease-out;
+}
+
+@keyframes xana-lightbox-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.xana-image-lightbox-img {
+  max-width: 92vw;
+  max-height: 92vh;
+  object-fit: contain;
+  border-radius: 12px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
+  cursor: default;
+}
+
+.xana-image-lightbox-close {
+  position: fixed;
+  top: max(1rem, 3vmin);
+  right: max(1rem, 3vmin);
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 1.8rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.xana-image-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
 .xana-node-image-link:hover .xana-node-image {
   border-color: #ffd166;
   box-shadow: 0 0 34px rgba(255, 209, 102, 0.25);
@@ -2992,7 +2825,7 @@ html[data-xana-theme="classic"] .xana-trail-playlist-items button {
 }
 
 .xana-transclusion-details {
-  display: none;
+  display: block;
 }
 
 .xana-transclusion-details summary {
@@ -3128,7 +2961,7 @@ html[data-xana-theme="classic"] .xana-trail-playlist-items button {
   --xana-accent-border: rgba(245, 158, 11, 0.3);
 }
 
-.xana-list-page[data-section="place"] {
+.xana-list-page[data-section="places"] {
   --xana-accent: #84cc16;
   --xana-accent-soft: rgba(132, 204, 22, 0.12);
   --xana-accent-border: rgba(132, 204, 22, 0.3);
@@ -4336,3 +4169,39 @@ html[data-xana-theme="classic"] .xana-trail-playlist-items button {
 .xana-filter-legacy:hover {
   opacity: 1;
 }
+
+.xana-view-options { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; padding: 8px; background: rgba(5,10,14,.94); border-radius: 12px; }
+.xana-view-options label { font-size: 12px; color: #d6e7e4; }
+.xana-view-options select { background: #152421; color: #eefaf8; border: 1px solid #426b65; border-radius: 5px; padding: 6px; }
+#xana-tree-stage { position: absolute; inset: 205px 16px 70px; z-index: 2; overflow: auto; padding: 16px; background: rgba(5,10,14,.88); border-radius: 12px; color: #eefaf8; }
+#xana-stage[hidden], #xana-tree-stage[hidden] { display: none; }
+@media(max-width:600px) { #xana-tree-stage { top: 240px; left: 4px; right: 4px; padding: 8px; } .xana-tree small { display: none; } }
+
+/* Keep controls in normal flow; an absolute hop bar covered the view selector. */
+#xana-graph .xana-depth-row { position: static; transform: none; min-width: 0; margin-top: 8px; overflow-x: auto; justify-content: flex-start; }
+@media (max-width:700px) {
+  html[data-xana-view="tree"] .xana-app { display: block; overflow-y: auto; height: 100svh; }
+  html[data-xana-view="tree"] #xana-graph { height: calc(100svh - 48px); }
+  html[data-xana-view="tree"] .xana-panel { position: relative; height: auto; min-height: 0; max-height: none; overflow: visible; }
+  html[data-xana-view="tree"] .xana-tree-help { font-size: 12px; }
+}
+
+/* One search area, one toolbar, and content with reserved space between them. */
+#xana-tree-stage { top: var(--xana-content-top, 116px); bottom: 108px; }
+#xana-graph .xana-controls-strip { bottom: 32px; left: 16px; right: 16px; flex-wrap: wrap; width: fit-content; max-width: calc(100% - 32px); background: rgba(5,10,14,.95); padding: 6px; border-radius: 12px; }
+.xana-toolbar-select { display: inline-flex; align-items: center; gap: 4px; color: #d6e7e4; font-size: 12px; }
+.xana-toolbar-select select { color: #eefaf8; background: #152421; padding: 5px; border: 1px solid #426b65; border-radius: 5px; }
+#xana-graph .xana-graph-caption { left: 20px; right: auto; bottom: 9px; max-width: calc(100% - 210px); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#xana-graph:has(.xana-filter-popover:not([hidden])), #xana-graph:has(.xana-settings:not([hidden])), #xana-graph:has(.xana-tools-popover:not([hidden])) { z-index: 200; }
+.xana-filter-popover-header { flex-wrap: wrap; gap: 8px; }
+.xana-filter-popover-header button { cursor: pointer; padding: 8px; }
+.xana-view-options { margin: 12px 0; }
+@media(max-width:700px) {
+ #xana-tree-stage { top: var(--xana-content-top, 105px); bottom: 125px; }
+ #xana-graph .xana-controls-strip { left: 8px; right: 8px; max-width: calc(100% - 16px); }
+ #xana-graph .xana-graph-caption { left: 12px; max-width: calc(100% - 145px); }
+}
+
+#xana-graph .xana-graph-caption { display: none; }
+.xana-view-count { position: absolute; left: 20px; bottom: 9px; z-index: 3; max-width: calc(100% - 210px); color: #a9bacb; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+@media(max-width:700px) { .xana-view-count { left: 12px; max-width: calc(100% - 145px); font-size: 10px; } }
