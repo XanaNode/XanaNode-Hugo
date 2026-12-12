@@ -18,7 +18,7 @@ fs.mkdirSync(path.join(root,'imports','fixture','assets'),{recursive:true});
 fs.writeFileSync(path.join(root,'hugo.yaml'),'baseURL: "https://audit.example/"\ntitle: Audit\ntheme: "xananode-hugo"\noutputs:\n  home: [HTML, JSON]\nparams:\n  xananode:\n    namespace: "audit.example"\n    authoring_mode: "markdown-authoring"\n    downloadSubstrate:\n      enabled: true\n');
 const base=JSON.parse(fs.readFileSync('exampleSite/static/substrate-bundle.json')).nodes.find(n=>n.type==='source');
 for(const [name,ns,priv] of [['one','alpha',false],['two','beta',false],['secret','private',true]]){
- const node={...base,id:`audit.${ns}:source/same-tail`,title:priv?'PRIVATE_SENTINEL_9721':name,content:priv?'PRIVATE_SENTINEL_9721':'Public source',relationships:[],sharing:{shareable:!priv,scope:priv?'private':'public'}};
+ const node={...base,id:`audit.${ns}:source/same-tail`,title:priv?'PRIVATE_SENTINEL_9721':name,body:priv?'PRIVATE_SENTINEL_9721':'PUBLIC_BODY_SENTINEL_7139',content:priv?'PRIVATE_SENTINEL_9721':'Public source',relationships:[],sharing:{shareable:!priv,scope:priv?'private':'public'}};
  delete node.imported_from;delete node.pack_id;delete node.pack_mode;
  const dir=path.join(root,'imports',ns==='beta'?'other':'fixture','nodes');fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,`${name}.json`),JSON.stringify(node));
 }
@@ -27,6 +27,7 @@ fs.copyFileSync('tools/tests/fixtures/private.epub',path.join(root,'imports','fi
 const result=spawnSync(process.execPath,['tools/prepare-xananode.mjs',root],{encoding:'utf8',env:{...process.env,XANANODE_SDK_ROOT:path.resolve('../XanaNode-Core-SDK')}});
 assert.equal(result.status,0,result.stdout+result.stderr);
 const feed=JSON.parse(fs.readFileSync(path.join(root,'static','xananode-viewer.json')));
+assert.ok(feed.nodes.find(n=>n.protocol_id==='audit.alpha:source/same-tail').html.includes('PUBLIC_BODY_SENTINEL_7139'),'Canonical body survives imported projection');
 assert.equal(feed.nodes.filter(n=>n.title==='PRIVATE_SENTINEL_9721').length,0);
 assert.ok(feed.edges.some(e=>e.source==='audit.alpha:source/same-tail'&&e.target==='audit.beta:source/same-tail'),'public cross-pack link must survive');
 assert.ok(!feed.edges.some(e=>e.target.includes('audit.private:')));

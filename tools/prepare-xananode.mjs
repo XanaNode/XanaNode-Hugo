@@ -2044,7 +2044,7 @@ function viewerNodeFromProtocolNode(node) {
   const localNode = localProtocolNodeLookup.get(node.id);
   const localId = localNode?.id || viewerIdForProtocolId(node.id);
   const localType = localNode?.data?.type || node.type;
-  const protocolContent = node.content || node.summary || "";
+  const protocolContent = node.body || node.content || node.summary || "";
   return {
     id: localId,
     protocol_id: node.id,
